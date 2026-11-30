@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { stableStringify } from "../cache-policy";
 import type { AppCallResult } from "../../shared/types";
 import type { McpToolInfo } from "../mcp/servers";
-import { granted } from "./manifest";
+import { granted, type AppManifest } from "./manifest";
 import { type AppRegistry, decodeAppKey } from "./registry";
 
 export const APP_RESULT_MAX_BYTES = 256 * 1024;
@@ -56,12 +56,12 @@ export class AppCalls {
    * One bridge call. `approval` is the token the pane got back with the question, sent again once the user said
    * yes (`remember`: for this app from now on).
    */
-  async call(key: string, contextProjectId: string | null, server: string, tool: string, args: Record<string, unknown>, approval?: { token: string; remember?: boolean }, opts?: { signal?: AbortSignal; readOnly?: boolean }): Promise<AppCallResult> {
+  async call(key: string, contextProjectId: string | null, server: string, tool: string, args: Record<string, unknown>, approval?: { token: string; remember?: boolean }, opts?: { signal?: AbortSignal; readOnly?: boolean; review?: { manifest: AppManifest; onDispatch(): void } }): Promise<AppCallResult> {
     if (opts?.signal?.aborted) return { ok: false, error: "The caller stopped." };
     if (this.deps.registry.isEnabled?.(key) === false) return { ok: false, error: "This app is disabled. Enable it in Library → Apps." };
-    const manifest = this.deps.registry.manifest(key);
+    const manifest = opts?.review?.manifest ?? this.deps.registry.manifest(key);
     const k = decodeAppKey(key);
-    if (!manifest || !k) return { ok: false, error: "This app is not installed." };
+    if (!manifest || !k || (opts?.review && k.scope !== "draft")) return { ok: false, error: "This app is not installed." };
     const revision = this.revisions.get(key) ?? 0;
     const changed = () => (this.revisions.get(key) ?? 0) !== revision;
     if (!granted(manifest, server, tool)) return { ok: false, error: `"${server}.${tool}" is not in this app's grants (app.json).` };
@@ -74,7 +74,7 @@ export class AppCalls {
     const argsJson = stableStringify(args);
     const argsHash = sha(argsJson);
     const cacheKey = `${key}\u0000${projectId ?? ""}\u0000${server}\u0000${tool}\u0000${argsHash}\u0000${policy}`;
-    const ttl = (manifest.cacheSec ?? 0) * 1000;
+    const ttl = opts?.review ? 0 : (manifest.cacheSec ?? 0) * 1000;
     const hit = ttl ? this.cache.get(cacheKey) : undefined;
     if (!forcedAsk && hit && this.now() - hit.at < ttl) return { ok: true, result: hit.result };
 
@@ -89,10 +89,13 @@ export class AppCalls {
       if (policyChanged()) return "Plugin rules changed; retry the call.";
       if (signal.aborted) return "The caller stopped.";
       if (this.deps.registry.isEnabled?.(key) === false) return "This app is disabled.";
-      if (!found.readOnly && opts?.readOnly) return READ_ONLY;
+      if (!found.readOnly && (opts?.readOnly || opts?.review)) return READ_ONLY;
       wasReadOnly = found.readOnly === true;
       const mustAsk = forcedAsk || this.deps.rules?.decision(server, tool, wasReadOnly) === "ask";
-      if (!mustAsk && (wasReadOnly || this.allowed(key).includes(`${server}.${tool}`))) return null;
+      if (!mustAsk && (wasReadOnly || this.allowed(key).includes(`${server}.${tool}`))) {
+        opts?.review?.onDispatch();
+        return null;
+      }
       if (approval) {
         const t = this.tokens.get(approval.token);
         this.tokens.delete(approval.token);

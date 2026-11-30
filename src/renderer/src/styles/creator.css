@@ -7,3 +7,11 @@
 .creator-theme-preview .sp-specimen { flex: none; aspect-ratio: 8 / 5; min-height: 0; }
 .creator-automation-prompt { min-width: 0; max-height: 220px; overflow: auto; padding: 8px; border: 1px solid var(--hairline); border-radius: var(--radius-m); background: var(--bg-subtle); }
 .creator-automation-prompt pre { margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.5 var(--mono); color: var(--text); }
+.creator-draft-picker { display: grid; gap: 8px; min-width: 0; max-width: 100%; margin-top: 8px; }
+.creator-draft-picker .empty-actions { min-width: 0; }
+.creator-draft-picker input { min-width: 0; max-width: 100%; }
+.creator-thread-drafts { margin: 0 auto; padding: 0 16px; width: min(100%, 720px); color: var(--text-secondary); }
+.creator-thread-drafts > summary { cursor: pointer; }
+.creator-thread-drafts .creator-draft-picker { max-height: 200px; overflow: auto; padding: 4px; }
+.creator-thread-drafts .empty-actions { justify-content: flex-start; }
+.creator-thread-drafts p { margin: 0; }

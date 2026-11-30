@@ -17,6 +17,7 @@ export interface Cell {
   tier: string;
   agent: string;
   model: string;
+  codeMode?: string;
   trials: number;
   passes: number;
   /** Mean share of grader weight passed. */
@@ -28,8 +29,8 @@ export interface Cell {
   /** Input + cache read + cache write. */
   tokensIn: number;
   tokensOut: number;
-  /** Cache reads as a share of tokens in. */
-  cacheShare: number;
+  /** Token-weighted cache hits over turns that actually reported cache reads. */
+  cacheShare: number | null;
   tools: number;
   runCode: number;
   look: number;
@@ -63,7 +64,10 @@ const checksHeld = (r: RunRow) => checksOf(r).every((c) => c !== false);
 const tokensIn = (r: RunRow) => r.tokensIn + r.cacheRead + r.cacheWrite;
 const HEALTH = ["fail", "warn", "ok"];
 
-export const cellKey = (r: { task: string; agent: string; model: string }): string => `${r.task}|${r.agent}|${r.model}`;
+export const cellKey = (r: { task: string; agent: string; model: string; codeMode?: string }): string =>
+  [r.task, r.agent, r.model, ...(r.codeMode ? [r.codeMode] : [])].join("|");
+
+const agentLabel = (r: { agent: string; codeMode?: string }) => r.codeMode ? `${r.agent} · Code Mode ${r.codeMode}` : r.agent;
 
 export function cells(runs: RunRow[]): Map<string, Cell> {
   const groups = new Map<string, RunRow[]>();
@@ -76,12 +80,15 @@ export function cells(runs: RunRow[]): Map<string, Cell> {
     const m = (f: (r: RunRow) => number) => median(rs.map(f));
     const n = (f: (r: RunRow) => boolean) => rs.filter(f).length;
     const healths = rs.map((r) => r.health).filter(Boolean).sort((a, b) => HEALTH.indexOf(a) - HEALTH.indexOf(b));
+    const cacheRows = rs.filter((r) => r.reportedCacheRead != null && (r.reportedCacheInput ?? 0) > 0);
+    const measuredInput = sum(cacheRows, (r) => r.reportedCacheInput ?? 0);
     out.set(key, {
       task: r0.task,
       suite: r0.suite,
       tier: r0.tier,
       agent: r0.agent,
       model: r0.model,
+      codeMode: r0.codeMode,
       trials: rs.length,
       passes: n((r) => r.pass),
       score: rs.reduce((s, r) => s + r.score, 0) / rs.length,
@@ -90,7 +97,7 @@ export function cells(runs: RunRow[]): Map<string, Cell> {
       costUsd: costs.every((c) => c !== null) ? median(costs as number[]) : null,
       tokensIn: m(tokensIn),
       tokensOut: m((r) => r.tokensOut),
-      cacheShare: m((r) => (tokensIn(r) ? r.cacheRead / tokensIn(r) : 0)),
+      cacheShare: measuredInput > 0 ? sum(cacheRows, (r) => r.reportedCacheRead ?? 0) / measuredInput : null,
       tools: m((r) => r.tools),
       runCode: m((r) => r.runCode),
       look: m((r) => r.look),
@@ -182,7 +189,7 @@ function dayFlags(day: DayRuns, history: DayRuns[]): string[] {
   const out: string[] = [];
   for (const [key, c] of [...cells(day.runs).entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const earlier = before.map((b) => b.get(key)).filter((x): x is Cell => x !== undefined);
-    for (const f of flags(c, earlier)) out.push(`- **${c.task} · ${c.agent}**: ${f}`);
+    for (const f of flags(c, earlier)) out.push(`- **${c.task} · ${agentLabel(c)}**: ${f}`);
   }
   return out;
 }
@@ -202,6 +209,7 @@ const COMMON_TAIL: Column[] = [
   { head: "Cost", cell: (c, p) => `${c.costUsd === null ? "–" : usd(c.costUsd)}${delta(c.costUsd, p?.costUsd)}` },
   { head: "Tokens in", cell: (c, p) => `${kTok(c.tokensIn)}${delta(c.tokensIn, p?.tokensIn)}` },
   { head: "Out", cell: (c, p) => `${kTok(c.tokensOut)}${delta(c.tokensOut, p?.tokensOut)}` },
+  { head: "Cache read", cell: (c) => c.cacheShare === null ? "–" : share(c.cacheShare) },
 ];
 const passCol: Column = { head: "Pass", cell: (c) => `${c.passes === c.trials ? "✓" : "✗"}${c.trials > 1 ? ` ${ratio(c.passes, c.trials)}` : ""}` };
 const checksCol: Column = { head: "Checks", cell: (c) => (c.checksOk === null ? "–" : c.checksOk === c.trials ? "✓" : `✗${c.trials > 1 ? ` ${ratio(c.checksOk, c.trials)}` : ""}`) };
@@ -219,7 +227,7 @@ const COLUMNS: Record<string, Column[]> = {
     ...COMMON_TAIL,
   ],
   memory: [passCol, checksCol, { head: "Memory read / write", cell: (c) => `${c.memReads} / ${c.memWrites}` }, toolsCol, ...COMMON_TAIL],
-  context: [passCol, { head: "Cache read", cell: (c) => share(c.cacheShare) }, toolsCol, ...COMMON_TAIL],
+  context: [passCol, toolsCol, ...COMMON_TAIL],
   behaviour: [passCol, checksCol, { head: "Todo", cell: (c) => c.todo }, toolsCol, { head: "Skill", cell: (c) => c.skills }, ...COMMON_TAIL],
 };
 
@@ -273,9 +281,9 @@ export function summarize(day: DayRuns, history: DayRuns[]): string {
     for (const task of tasks) {
       const tier = day.runs.find((r) => r.task === task)?.tier;
       lines.push(`### ${task}${tier ? ` (${tier})` : ""}`, "", `| Agent | ${cols.map((c) => c.head).join(" | ")} |`, `|---|${cols.map(() => "---").join("|")}|`);
-      for (const c of [...today.values()].filter((c) => c.task === task).sort((a, b) => a.agent.localeCompare(b.agent))) {
+      for (const c of [...today.values()].filter((c) => c.task === task).sort((a, b) => agentLabel(a).localeCompare(agentLabel(b)))) {
         const prev = prevOf(cellKey(c));
-        lines.push(`| ${c.agent} | ${cols.map((col) => col.cell(c, prev)).join(" | ")} |`);
+        lines.push(`| ${agentLabel(c)} | ${cols.map((col) => col.cell(c, prev)).join(" | ")} |`);
       }
       lines.push("");
     }
@@ -292,12 +300,12 @@ export function summarize(day: DayRuns, history: DayRuns[]): string {
         r.skillsOk === false ? `skill not seen loaded${r.skills ? ` (saw ${r.skills})` : ""}` : "",
         r.memoryOk === false ? `no CubiQ memory note written (${r.memWrites} memory_write calls)` : "",
       ].filter(Boolean);
-      lines.push(`- **${r.task} · ${r.agent}**${r.trial > 1 ? ` t${r.trial}` : ""}: ${missed.join("; ")}`);
+      lines.push(`- **${r.task} · ${agentLabel(r)}**${r.trial > 1 ? ` t${r.trial}` : ""}: ${missed.join("; ")}`);
     }
     lines.push("");
   }
   lines.push(
-    "Columns: Pass = the task's required graders; Score = share of all graders (typecheck included). Check gate = the app's project check after the turn (first try, fix rounds). Ran tests = the agent ran tests or a typecheck itself. Evidence flags = the app's \"worth a second look\" notices. Tools are top-level calls (look = read, grep, glob). Tokens in = input + cache read + cache write. (±%) = against the previous day. Full per-run records stay local in `bench/.state/runs/`.",
+    "Columns: Pass = the task's required graders; Score = share of all graders (typecheck included). Check gate = the app's project check after the turn (first try, fix rounds). Ran tests = the agent ran tests or a typecheck itself. Evidence flags = the app's \"worth a second look\" notices. Tools are top-level calls (look = read, grep, glob). Tokens in = input + cache read + cache write. Cache read = cached input divided by all input on turns reporting cache usage (– = unmeasured). (±%) = against the previous day. Full per-run records stay local in `bench/.state/runs/`.",
     "",
   );
   return lines.join("\n");

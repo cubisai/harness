@@ -3,7 +3,7 @@
 // written in after the turn.
 
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { execCommandSync } from "../../src/main/winspawn";
 import { withoutDelegation } from "./guides";
@@ -58,7 +58,7 @@ export function layTree(from: string, dir: string, git: boolean): void {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const modules = join(from, "node_modules");
-  cpSync(from, dir, { recursive: true, preserveTimestamps: true, filter: (src) => !src.endsWith(".bench-ready") && src !== modules && !src.startsWith(modules + sep) });
+  cpSync(from, dir, { recursive: true, mode: constants.COPYFILE_FICLONE, preserveTimestamps: true, filter: (src) => !src.endsWith(".bench-ready") && src !== modules && !src.startsWith(modules + sep) });
   if (existsSync(modules)) symlinkSync(modules, join(dir, "node_modules"), process.platform === "win32" ? "junction" : "dir");
   if (git) {
     const run = (...args: string[]) => execFileSync("git", ["-c", "user.name=bench", "-c", "user.email=bench@localhost", "-c", "core.autocrlf=false", ...args], { cwd: dir, stdio: "ignore" });

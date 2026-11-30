@@ -163,7 +163,33 @@ export default async (ctx) => ({
  * still rejects the call. The v1 functions above are reused unchanged. No
  * `answerAsk`: v2 (2.2.0) sends a sub-agent's own permission ask over ACP.
  */
-export const OPENCODE_GUARD_V2_SOURCE = `${OPENCODE_GUARD_SOURCE.slice(0, OPENCODE_GUARD_SOURCE.lastIndexOf("export default"))}export default {
+export const OPENCODE_GUARD_V2_SOURCE = `${OPENCODE_GUARD_SOURCE.slice(0, OPENCODE_GUARD_SOURCE.lastIndexOf("export default"))}async function readToolReply(response, id) {
+  if (!response.headers.get("content-type")?.includes("text/event-stream")) return response.json();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  try {
+    // The tool server streams heartbeats before the correlated JSON-RPC response.
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("CubiQ's tool stream closed without a reply.");
+      pending += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = /\\r?\\n\\r?\\n/.exec(pending))) {
+        const frame = pending.slice(0, boundary.index);
+        pending = pending.slice(boundary.index + boundary[0].length);
+        const data = frame.split(/\\r?\\n/).filter(line => line.startsWith("data:")).map(line => line.replace(/^data: ?/, "")).join("\\n");
+        if (!data) continue;
+        const reply = JSON.parse(data);
+        if (reply?.id === id) return reply;
+      }
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+export default {
   id: "cubiq.guard",
   async setup(ctx) {
     await ctx.tool.hook("execute.before", async (event) => {
@@ -207,17 +233,18 @@ export const OPENCODE_GUARD_V2_SOURCE = `${OPENCODE_GUARD_SOURCE.slice(0, OPENCO
                     const list = await ctx.mcp.list();
                     const hit = Array.isArray(list) ? list.find((e) => Array.isArray(e) && e[0] === "cubiq") : null;
                     if (hit && hit[1]) srv = hit[1];
-                  }
-                  if (!srv || typeof srv.url !== "string") throw new Error("CubiQ's tool server is not attached to this session.");
-                  const res = await fetch(srv.url, {
+                   }
+                   if (!srv || typeof srv.url !== "string") throw new Error("CubiQ's tool server is not attached to this session.");
+                   const id = 1;
+                   const res = await fetch(srv.url, {
                     method: "POST",
                     headers: { ...(srv.headers || {}), "content-type": "application/json", accept: "application/json, text/event-stream" },
-                    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "run_code", arguments: { code: String((args && args.code) || "") } } }),
+                     body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "run_code", arguments: { code: String((args && args.code) || "") } } }),
                     signal: toolCtx && toolCtx.signal,
                     timeout: false,
                   });
                   if (!res.ok) throw new Error("run_code HTTP " + res.status);
-                  const body = await res.json();
+                   const body = await readToolReply(res, id);
                   if (body && body.error) throw new Error(body.error.message || "run_code failed");
                   const result = body && body.result;
                   const text = Array.isArray(result && result.content)

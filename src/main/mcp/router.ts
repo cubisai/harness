@@ -385,16 +385,17 @@ export function routerTools(
     return { name: s.name, tools: tools ? tools.map((t) => t.name) : null };
   });
   const searchDescription =
-    "Search the MCP tools available in this project and get their input schemas. Call this before call_mcp_tool; pass an exact tool name to fetch that tool." +
+    "Find a connector tool when the task needs data or an action from an enabled MCP server. Search by exact tool name if known, otherwise describe the operation. Use a directly exposed tool if its schema is already available. Discovery returns schemas and server errors without running a connector action." +
     (index.some((s) => s.tools !== null) ? `\n\n${routerIndex(index)}` : "");
   const callDescription =
-    "Call one MCP tool found with search_tools, by server and tool name, with arguments matching its inputSchema." +
+    "Run one connector action using the server, tool name and input schema from search_tools. Use the narrowest operation that answers the request; never retry a denied action through another tool." +
     (enabled.length ? ` Servers: ${enabled.map((s) => s.name).sort(compare).join(", ")}.` : "") +
     " A run_code script gets the tool's structured result as a JSON value when the server returns one, else its text.";
 
   const search = define({
     name: "search_tools",
     description: searchDescription,
+    returns: "{ matches: { server: string; tool: string; description: string; inputSchema: unknown; outputSchema?: unknown }[]; unavailable: { name: string; error: string }[] }",
     autoAllow: true,
     input: {
       query: z.string().describe("What the tool should do, or its exact name"),
@@ -412,22 +413,23 @@ export function routerTools(
         if (listing?.ok) for (const tool of listing.tools) entries.push({ server: server.name, tool });
         else unreachable.push({ name: server.name, error: listingError(listing?.error) });
       }
-      if (!enabled.length) return { text: "No MCP servers are enabled for this project.", isError: true };
+      const empty = { matches: [], unavailable: unreachable };
+      if (!enabled.length) return { text: "No MCP servers are enabled for this project.", isError: true, data: empty };
       const reached = (s: { name: string }) => !unreachable.some((u) => u.name === s.name);
       const ranked = rankTools(entries, query, limit ?? 5);
       if (!ranked.length) {
         if (unreachable.length === enabled.length) {
-          return { text: `Couldn't reach any MCP server: ${unreachable.map((u) => `${u.name} (${u.error})`).join(", ")}`, isError: true };
+          return { text: `Couldn't reach any MCP server: ${unreachable.map((u) => `${u.name} (${u.error})`).join(", ")}`, isError: true, data: empty };
         }
         if (unreachable.length) {
           const names = enabled.filter(reached).map((s) => s.name);
-          return { text: `No tool matched "${query}" on ${names.join(", ")}. Couldn't reach: ${unreachable.map((u) => `${u.name} (${u.error})`).join(", ")}.` };
+          return { text: `No tool matched "${query}" on ${names.join(", ")}. Couldn't reach: ${unreachable.map((u) => `${u.name} (${u.error})`).join(", ")}.`, data: empty };
         }
-        return { text: `No tool matched "${query}". Servers: ${enabled.map((s) => s.name).join(", ")}. Try other words or an exact tool name.` };
+        return { text: `No tool matched "${query}". Servers: ${enabled.map((s) => s.name).join(", ")}. Try other words or an exact tool name.`, data: empty };
       }
       const out = ranked.map((r) => ({ server: r.server, tool: r.tool.name, description: r.tool.description, inputSchema: r.tool.inputSchema, ...(r.tool.outputSchema ? { outputSchema: r.tool.outputSchema } : {}) }));
       const missed = unreachable.length ? `\nCouldn't reach: ${unreachable.map((u) => `${u.name} (${u.error})`).join(", ")}; their tools aren't included.` : "";
-      return { text: JSON.stringify(out, null, 2) + missed };
+      return { text: JSON.stringify(out, null, 2) + missed, data: { matches: out, unavailable: unreachable } };
     },
   });
 

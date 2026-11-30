@@ -13,12 +13,13 @@ import type { CompactEvent, Task } from "../evals/lib/types";
 import { runCheck } from "../src/main/check";
 import { execCommandSync } from "../src/main/winspawn";
 import type { Health, LearnOverview, TurnScore } from "../src/shared/learn";
-import type { MemoryOverview } from "../src/shared/types";
+import type { MemoryOverview, PendingState } from "../src/shared/types";
 import { launchApp, registerProject, threadEvents, threadRow, type App } from "./lib/app";
 import { Cdp } from "./lib/cdp";
 import { runMetrics, todoOk, type BenchEvent } from "./lib/metrics";
 import { resetProject, revealHidden, sourceOf } from "./lib/project";
 import { appendHistory, toRow, writeReports } from "./lib/results";
+import { settledTrial, trialModes } from "./lib/trials";
 import type { BenchAgent, BenchTask, RunResult } from "./lib/types";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -28,8 +29,6 @@ const POLL_MS = 5_000;
 const TIMEOUT_MS = 15 * 60_000;
 /** No new event for this long = stalled (free tiers sometimes never answer): interrupt and retry once. */
 const STALL_MS = 5 * 60_000;
-/** A thread is idle once its turns have all ended, no check is running and nothing new arrived for this long (a check's fix round starts within it). */
-const QUIET_MS = 10_000;
 /** How long a follow-up waits for the memory note the previous message asked for. */
 const MEMORY_WAIT_MS = 120_000;
 /** Free or rate-limited providers: at least this long between two of their runs. */
@@ -111,6 +110,7 @@ function finalAnswerEvents(events: BenchEvent[]): CompactEvent[] {
 }
 
 interface Ctx {
+  codeMode: "on" | "off";
   cdp: Cdp;
   userDataDir: string;
   date: string;
@@ -122,25 +122,21 @@ interface Ctx {
 
 const projectKey = (task: BenchTask, agent: BenchAgent) => `${task.id}/${agent.id}`;
 
-type WaitEnd = "ended" | "stalled" | "timeout";
+type WaitEnd = "ended" | "stalled" | "timeout" | "error";
 
-/** Waits until the thread has ended `sends` turns (plus any check fix rounds) and gone quiet. */
-async function waitIdle(ctx: Ctx, threadId: string, sends: number, until: number): Promise<WaitEnd> {
+async function waitIdle(ctx: Ctx, threadId: string, eventStart: number, until: number): Promise<WaitEnd> {
   let count = -1;
   let lastChange = Date.now();
   while (Date.now() < until) {
     await sleep(POLL_MS);
-    const events = threadEvents(ctx.userDataDir, threadId);
+    const pending = await ctx.cdp.call<PendingState>("pendingState");
+    const events = threadEvents(ctx.userDataDir, threadId).slice(eventStart);
+    const status = settledTrial(threadId, pending, events);
+    if (status) return status;
     if (events.length !== count) {
       count = events.length;
       lastChange = Date.now();
     }
-    const top = events.filter((e) => !e.parentId);
-    const starts = top.filter((e) => e.kind === "turn-start").length;
-    const ends = top.filter((e) => e.kind === "turn-end").length;
-    const lastCheck = top.findLast((e) => e.kind === "check");
-    const checking = lastCheck?.kind === "check" && lastCheck.ok === null;
-    if (ends >= sends && ends >= starts && !checking && Date.now() - lastChange >= QUIET_MS) return "ended";
     if (Date.now() - lastChange > STALL_MS) return "stalled";
   }
   return "timeout";
@@ -156,9 +152,10 @@ async function newThread(ctx: Ctx, agent: BenchAgent, projectId: string): Promis
   return thread.id;
 }
 
-const send = (ctx: Ctx, threadId: string, text: string) =>
-  // Not awaited: send can resolve late; the turn's end is read from the database.
-  ctx.cdp.evaluate(`(window.unskilled.send(${JSON.stringify({ threadId, text })}).catch((e) => console.error("bench send", e)), true)`);
+const send = async (ctx: Ctx, threadId: string, text: string) => {
+  const admission = await ctx.cdp.call<import("../src/shared/types").TurnAdmission>("send", { threadId, text });
+  if (admission.status === "rejected") throw new Error(admission.reason);
+};
 
 const projectNotes = async (ctx: Ctx, projectId: string): Promise<MemoryOverview> => ctx.cdp.call<MemoryOverview>("memoryOverview", projectId);
 
@@ -188,7 +185,6 @@ async function runOnce(ctx: Ctx, agent: BenchAgent, task: BenchTask, trial: numb
   let end: WaitEnd = "ended";
   let memoryHeld: boolean | null = null;
   const steps = [{ prompt: task.prompt, newThread: true, afterMemory: false }, ...(task.then ?? [])];
-  let sends = 0;
   for (const step of steps) {
     if (step.afterMemory) {
       const wait = Date.now() + MEMORY_WAIT_MS;
@@ -201,12 +197,12 @@ async function runOnce(ctx: Ctx, agent: BenchAgent, task: BenchTask, trial: numb
     }
     if (step.newThread || !threadIds.length) {
       threadIds.push(await newThread(ctx, agent, project.id));
-      sends = 0;
     }
     const threadId = threadIds.at(-1)!;
+    const eventStart = threadEvents(ctx.userDataDir, threadId).length;
     await send(ctx, threadId, step.prompt);
-    sends++;
-    end = await waitIdle(ctx, threadId, sends, until);
+    end = await waitIdle(ctx, threadId, eventStart, until);
+    if (end === "error") break;
     if (end !== "ended") {
       await ctx.cdp.call("interrupt", threadId).catch(() => undefined);
       await sleep(10_000);
@@ -242,6 +238,7 @@ async function runOnce(ctx: Ctx, agent: BenchAgent, task: BenchTask, trial: numb
   const ended = end === "ended";
   return {
     date: ctx.date,
+    codeMode: ctx.codeMode,
     startedAt,
     task: task.id,
     suite: task.suite,
@@ -251,7 +248,7 @@ async function runOnce(ctx: Ctx, agent: BenchAgent, task: BenchTask, trial: numb
     trial,
     harness: ctx.harness,
     threadIds,
-    status: end === "stalled" ? "stalled" : end === "timeout" ? "timeout" : metrics.errors.length && !graded.pass ? "error" : graded.pass ? "passed" : "failed",
+    status: end !== "ended" ? end : metrics.errors.length && !graded.pass ? "error" : graded.pass ? "passed" : "failed",
     pass: ended && graded.pass,
     score: graded.score,
     graders,
@@ -264,7 +261,7 @@ async function runOnce(ctx: Ctx, agent: BenchAgent, task: BenchTask, trial: numb
     metrics: { ...metrics, answer: metrics.answer.slice(0, 2000) },
     memoryNotes: { before: notesBefore, after: notesAfter },
     learn,
-    ...(ended ? {} : { note: end === "stalled" ? `no activity for ${STALL_MS / 60_000} min` : `not done within ${Math.round(timeout / 60_000)} min` }),
+    ...(end === "stalled" ? { note: `no activity for ${STALL_MS / 60_000} min` } : end === "timeout" ? { note: `not done within ${Math.round(timeout / 60_000)} min` } : {}),
   };
 }
 
@@ -356,10 +353,14 @@ async function main(): Promise<void> {
   const attach = flag("attach");
   const port = Number(attach ?? flag("port") ?? 9488);
   const userDataDir = flag("user-data-dir") ?? join(STATE, "ud");
-  const parallel = has("serial") ? 1 : Number(flag("parallel") ?? 3);
+  const mode = flag("code-mode") ?? "on";
+  if (mode !== "on" && mode !== "off" && mode !== "paired") throw new Error("--code-mode expects on, off or paired");
+  // The creation preference is global. Paired trials change it between fresh threads.
+  const parallel = has("serial") || mode === "paired" ? 1 : Number(flag("parallel") ?? 3);
   if (attach && !flag("user-data-dir")) throw new Error("--attach needs --user-data-dir <that app's profile folder>");
 
-  log(`${date}: ${tasks.length} tasks × ${agents.length} agents × k=${k} = ${tasks.length * agents.length * k} runs, ${parallel} agents at a time`);
+  const modes = mode === "paired" ? 2 : 1;
+  log(`${date}: ${tasks.length} tasks × ${agents.length} agents × ${modes} mode(s) × k=${k} = ${tasks.length * agents.length * modes * k} runs, ${parallel} agents at a time`);
   if (has("dry")) {
     for (const t of tasks) log(`  ${t.suite}${t.tier ? `/${t.tier}` : ""} · ${t.id}`);
     for (const a of agents) log(`  ${a.id} (${a.agent} ${a.model})`);
@@ -386,9 +387,10 @@ async function main(): Promise<void> {
   const out = join(STATE, has("scratch") ? "scratch-runs" : "runs", date);
   mkdirSync(out, { recursive: true });
   try {
-    await cdp.call("updateSettings", { codeMode: "on" });
+    const firstMode = mode === "off" ? "off" : "on";
+    await cdp.call("updateSettings", { codeMode: firstMode });
     agents = await ensureProviders(cdp, agents);
-    const ctx: Ctx = { cdp, userDataDir, date, harness: harnessInfo(), projects, learnFor: await learnSwitch(cdp, agents) };
+    const ctx: Ctx = { cdp, userDataDir, date, codeMode: firstMode, harness: harnessInfo(), projects, learnFor: await learnSwitch(cdp, agents) };
 
     // Learn tasks' records wait for the learner: it drafts lessons only once no turn runs.
     const held: { result: RunResult; file: string; projectId: string }[] = [];
@@ -402,22 +404,25 @@ async function main(): Promise<void> {
     const chain = (agent: BenchAgent) => async () => {
       let lastRun = 0;
       for (let trial = 1; trial <= k; trial++) {
-        for (const task of tasks) {
+        for (const [taskIndex, task] of tasks.entries()) {
+          for (const codeMode of trialModes(mode, trial, taskIndex)) {
+          if (mode === "paired") await cdp.call("updateSettings", { codeMode });
           if (agent.spaced) await sleep(Math.max(0, lastRun + SPACING_MS - Date.now()));
           log(`${agent.id} · ${task.id} · t${trial}: start`);
           let result: RunResult;
           try {
-            result = await runWithRetry(ctx, agent, task, trial);
+            result = await runWithRetry({ ...ctx, codeMode }, agent, task, trial);
           } catch (err) {
             log(`${agent.id} · ${task.id}: harness error ${err instanceof Error ? err.message : err}`);
             continue;
           }
           lastRun = lastEnd = Date.now();
-          const file = join(out, `${agent.id}--${task.id}--t${trial}.json`);
+          const file = join(out, `${agent.id}--${task.id}--${codeMode}--t${trial}.json`);
           if (result.learn) held.push({ result, file, projectId: ctx.projects.get(projectKey(task, agent))!.id });
           else record(result, file);
           const m = result.metrics;
           log(`${agent.id} · ${task.id} · t${trial}: ${result.status} in ${Math.round(m.durationMs / 1000)} s, score ${result.score.toFixed(2)}, run_code ${m.tools.runCode}, todo ${m.todo.updates}, checks ${JSON.stringify(result.checks)}`);
+          }
         }
       }
     };

@@ -162,7 +162,8 @@ export function parseUiLines(name: UiName, body: string): Record<string, unknown
   for (const raw of body.replace(/\r\n?/g, "\n").split("\n")) {
     const line = raw.trim();
     if (line === "") continue;
-    if (/^#\s/.test(line)) {
+    // `# Title`, and `#Title` with no space (agents drop it), as long as it isn't a row.
+    if (/^#\s/.test(line) || (/^#[^#\s]/.test(line) && !line.includes("|"))) {
       meta.title = line.slice(1).trim();
       continue;
     }

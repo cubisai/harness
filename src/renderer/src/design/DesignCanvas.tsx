@@ -31,6 +31,8 @@ import { RETAG_TAGS, type Breakpoint, type InsertPosition } from "../../../share
 import { optionLabel, scaleChanges, scaleStepOf, textVariantProp, tokenNames, typeScale, inlineStyle } from "./text-styles";
 import { useDesignEditing } from "./useDesignEditing";
 import { StudioBar, viewportMenu, type StudioMenuItem, type StudioView } from "./StudioBar";
+import { ReviewPanel } from "./ReviewPanel";
+import { FlowPanel } from "./FlowPanel";
 import { CodeView } from "./CodeView";
 import { SystemMode } from "./SystemMode";
 import { MOD_KEY, siblingUrl } from "./system-mode";
@@ -248,6 +250,8 @@ export default function DesignCanvas({
   const pinsRef = useRef<{ n: number; target: DesignComment["target"] }[]>([]);
   // Detect: the open page's lint findings as clickable pins (null = off). A reload of the page runs it again.
   const [detect, setDetect] = useState<DesignDetect | "busy" | null>(null);
+  const [reviewMode, setReviewMode] = useState<"sizes" | "build" | "flows" | null>(null);
+  const [finding, setFinding] = useState<{ page: string; selector: string } | null>(null);
   const detectRef = useRef<{ run: number; rel: string | null; result: DesignDetect | null }>({ run: 0, rel: null, result: null });
   const setSelection = useStore((s) => s.setDesignSelection);
   const selected = selection?.elements ?? [];
@@ -309,6 +313,8 @@ export default function DesignCanvas({
     setCompare(false);
     setBoard(false);
     setFlow(false);
+    setReviewMode(null);
+    setFinding(null);
     setInspectorOpen(false);
     setViewState("design");
     setToolState("select");
@@ -901,8 +907,8 @@ export default function DesignCanvas({
   const chrome = device ? DEVICE_CHROME[deviceFor(viewport) ?? "none"] : DEVICE_CHROME.none;
   // A page that declares its device (one phone screen, a slide) fits whole until the user picks a viewport.
   // In v2 a desktop page keeps its 1440 layout at any stage width and scrolls inside its frame, which reaches the stage's foot.
-  const lockedDesktop = viewport === "desktop" && zoom === "fit" && !device;
-  const whole = (device && deviceFor(viewport) !== null) || (viewportPick === null && viewport !== "fit" && !lockedDesktop);
+  const lockedDesktop = viewport === "desktop" && zoom === "fit" && !device && reviewMode !== "sizes";
+  const whole = (device && deviceFor(viewport) !== null) || ((viewportPick === null || reviewMode === "sizes") && viewport !== "fit" && !lockedDesktop);
   // Its frame stops above the tools at the stage's foot, so the end of the page can be scrolled clear of them.
   const footRoom = lockedDesktop && stageNode.current ? Math.max(0, (parseFloat(getComputedStyle(stageNode.current).paddingBottom) || 0) - STAGE_PAD) : 0;
   const layout = frameLayout(viewport, zoom, { width: stage.width - chrome.width - (lockedDesktop ? 2 : 0), height: stage.height - chrome.height - footRoom - (lockedDesktop ? 2 : 0) }, whole, lockedDesktop);
@@ -976,7 +982,8 @@ export default function DesignCanvas({
     if (hasHandoff) {
       // The "handoff first" notice is done with; the store's own toast confirms the build.
       setNotice(null);
-      return void useStore.getState().buildDesignInCode(threadId);
+      setReviewMode("build");
+      return;
     }
     const ok = await useStore.getState().send("Write the developer handoff for this design.", ["design-review"], threadId);
     if (ok) setNotice({ text: "Writing the handoff first. Choose Build in codebase again once handoff.md is there." });
@@ -1185,6 +1192,11 @@ export default function DesignCanvas({
     }
     setViewState(next);
   };
+  useEffect(() => {
+    if (!finding || !frameEl || view !== "design" || !picking) return;
+    if (finding.page === entry?.rel) post({ type: "reveal-finding", selector: finding.selector });
+    setFinding(null);
+  }, [finding, frameEl, view, picking, entry?.rel, post]);
   // Another part of the app asked for a view: `Customize a copy` opens System on the new theme.
   const studioRequest = useStore((s) => s.studioRequest);
   useEffect(() => {
@@ -2069,6 +2081,8 @@ export default function DesignCanvas({
           { kind: "item" as const, id: "styles", label: "Compare 3 other styles", disabled: agentRunning, onSelect: startMoreStyles },
           ...(cells.length > 0 ? [{ kind: "item" as const, id: "options", label: "Compare options", checked: comparing, onSelect: toggleCompare }] : []),
           { kind: "item" as const, id: "lint", label: "Check design quality", sub: detect === "busy" ? "Checking…" : detect ? `${detect.pins.length} marked` : undefined, checked: detect !== null, disabled: !onPage || detect === "busy", onSelect: toggleDetect },
+          { kind: "item" as const, id: "sizes", label: "Review sizes", disabled: !onPage, onSelect: () => setReviewMode("sizes") },
+          { kind: "item" as const, id: "flows", label: "Prototype flows", onSelect: () => setReviewMode("flows") },
           ...(versions.length > 0 ? [{ kind: "item" as const, id: "versions", label: "Version history", onSelect: () => setVersionPill(true) }] : []),
           { kind: "sep" as const, id: "s1" },
         ]
@@ -2087,6 +2101,10 @@ export default function DesignCanvas({
       : []),
   ];
   const showVersionPill = versionPicker && (versionPill || version !== 0);
+  const closeReview = () => {
+    headEl.current?.querySelector<HTMLButtonElement>(reviewMode === "build" ? ".studio-export" : 'button[aria-label="More"]')?.focus();
+    setReviewMode(null);
+  };
   const studioBar = (
     <StudioBar
       title={canvasFirst ? (thread?.title ?? "Design") : null}
@@ -2158,6 +2176,14 @@ export default function DesignCanvas({
       <div className="design-workspace">
       {rail}
       <div className="design-column">
+      {reviewMode === "flows" && entry && <FlowPanel key={threadId} id={threadId} entry={entry} close={closeReview} />}
+      {reviewMode && reviewMode !== "flows" && onPage && entry && <ReviewPanel key={`${threadId}:${entry.rel}:${reviewMode}`} threadId={threadId} page={entry.rel} revision={`${reload}:${revision}:${edits.status?.save}`} mode={reviewMode} close={closeReview} pick={(width, selector) => {
+        setViewport(width === 390 ? "mobile" : width === 768 ? "tablet" : "desktop");
+        setZoom("fit");
+        changeView("design");
+        setToolState("select");
+        setFinding({ page: entry.rel, selector });
+      }} />}
       {pickersBelow && (viewportPicker || zoomPicker || versionPicker) && (
         <div className="design-canvas-pickers">
           {viewportPicker}

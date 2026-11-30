@@ -12,6 +12,7 @@ import { McpScopes, McpServerStore } from "../src/main/mcp/servers";
 import { McpVault } from "../src/main/mcp/vault";
 import type { SecretBox } from "../src/main/settings";
 import { discoverSkills } from "../src/main/skills/discover";
+import { composePrompt } from "../src/main/skills/compose";
 import { SkillCatalogs } from "../src/main/skills/sources";
 import type { McpServerEntry } from "../src/shared/types";
 
@@ -180,6 +181,11 @@ describe("Extension install / reject / uninstall (B7)", () => {
 
     // Seed cache before install so invalidateSkills() is actually verified.
     expect(env.skills.forProject(env.projectDir).byName.has("tidy-prs")).toBe(false);
+    const preview = env.service.getProposalView(prop.id)!.draft;
+    expect(preview.kind).toBe("skill");
+    if (preview.kind !== "skill") throw new Error("Expected a skill");
+    expect(preview.invocation).toContain("The user ran /tidy-prs.");
+    expect(env.extensions.installs(prop.scope)).toEqual([]);
 
     const view = await env.service.install(prop.id);
     expect(view.status).toBe("installed");
@@ -191,6 +197,7 @@ describe("Extension install / reject / uninstall (B7)", () => {
     }
 
     const dest = join(env.projectDir, ".cubiq", "skills", "tidy-prs");
+    expect(preview.invocation!.replace("…/skills/tidy-prs", dest)).toBe(composePrompt(env.skills.forProject(env.projectDir), "", ["tidy-prs"]));
     expect(readFileSync(join(dest, "SKILL.md"), "utf-8")).toContain("# tidy-prs");
     expect(readFileSync(join(dest, "notes", "checklist.md"), "utf-8")).toBe("- Check title\n");
     expect(env.skills.forProject(env.projectDir).byName.has("tidy-prs")).toBe(true);

@@ -42,6 +42,15 @@ describe("validateUi", () => {
     expect(timeline({ steps: [{ title: "Kickoff" }] }).steps).toEqual([{ title: "Kickoff" }]);
   });
 
+  it("draws a ui:table as a compare, with a #Title that has no space", () => {
+    const body = "#Event schedule — 09:00 to 17:00\nTime|Block|Cost\n09:00-09:30|Check-in|$45\n16:30-17:00|Wind-down|$0";
+    const spec = validateUi("table", body) as CompareSpec;
+    expect(spec.name).toBe("compare");
+    expect(spec.title).toBe("Event schedule — 09:00 to 17:00");
+    expect(spec.headers).toEqual(["Time", "Block", "Cost"]);
+    expect(spec.rows).toHaveLength(2);
+  });
+
   it("rejects an unknown name", () => {
     expect(validateUi("nope", JSON.stringify({}))).toBeNull();
   });

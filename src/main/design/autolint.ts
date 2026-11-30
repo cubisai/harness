@@ -93,22 +93,25 @@ export interface PageLint {
   result: LintResult;
 }
 
-/**
- * The pages a turn wrote: the design folder's pages modified at or after
- * `since` and not already linted as they are now (`linted` maps a page to the
- * mtime it was last linted at), newest first, at most `max`. Never throws.
- */
-export function changedPages(root: string, since: number, linted: ReadonlyMap<string, number> = new Map(), max = AUTO_LINT_PAGES): { rel: string; mtime: number }[] {
-  const hits: { rel: string; mtime: number }[] = [];
+/** Snapshot page mtimes before starting a turn, including recently saved pages. */
+export function designPageMtimes(root: string): Map<string, number> {
+  const pages = new Map<string, number>();
   for (const rel of listDesignPages(root)) {
     try {
-      const mtime = statSync(join(root, rel)).mtimeMs;
-      if (mtime >= since && linted.get(rel) !== mtime) hits.push({ rel, mtime });
+      pages.set(rel, statSync(join(root, rel)).mtimeMs);
     } catch {
       // Gone since it was listed.
     }
   }
-  return hits.sort((a, b) => b.mtime - a.mtime).slice(0, max);
+  return pages;
+}
+
+/** Recent pages changed since the snapshot and not already linted at this mtime. */
+export function changedPages(root: string, since: number, linted: ReadonlyMap<string, number> = new Map(), max = AUTO_LINT_PAGES, before?: ReadonlyMap<string, number>): { rel: string; mtime: number }[] {
+  return [...designPageMtimes(root)]
+    .filter(([rel, mtime]) => mtime >= since && before?.get(rel) !== mtime && linted.get(rel) !== mtime)
+    .sort((a, b) => b[1] - a[1]).slice(0, max)
+    .map(([rel, mtime]) => ({ rel, mtime }));
 }
 
 /** The width a page is linted at: a phone page at 390, anything else at 1440. */

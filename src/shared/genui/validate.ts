@@ -374,7 +374,11 @@ function validateCards(o: Record<string, unknown>): CardsSpec | null {
   return spec;
 }
 
-function check(name: string, body: string): UiSpec | null {
+/** Names agents reach for that mean an existing block: a `ui:table` is a compare. */
+const UI_ALIASES: Record<string, UiName> = { table: "compare" };
+
+function check(asked: string, body: string): UiSpec | null {
+  const name = UI_ALIASES[asked] ?? asked;
   if (!(UI_NAMES as readonly string[]).includes(name)) return fail(`there's no ui:${name} block`);
   if (typeof body !== "string") return fail("no body");
   if (body.length > UI_BODY_MAX) return fail(`the body is ${body.length} characters, max ${UI_BODY_MAX}`);

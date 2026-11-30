@@ -38,8 +38,10 @@ import { ESCAPE_OWNERS, ESCAPE_OWNERS_OVER_DRAWER, escapeStopsTurn, type EscapeT
 import { lastAgentLine } from "./prompt-bar";
 import { inboxModel, nthVisibleThread, sidebarMode, threadKind, waitingThreads } from "./sections";
 import { useSelectedThread, useStore } from "./store";
+import { api } from "./api";
 import { applyTheme } from "./store";
 import { AppThemePreviewBar, cancelThemePreview } from "./components/AppThemeControls";
+import "./styles/creator.css";
 
 // Its own chunk: Chat never loads the design canvas.
 const DesignCanvas = lazy(() => import("./design/DesignCanvas"));
@@ -177,6 +179,7 @@ export function App() {
   const [headSlot, setHeadSlot] = useState<HTMLDivElement | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const hasMessages = useStore((s) => (thread ? (s.events[thread.id]?.length ?? 0) > 0 : false));
+  const hasOutbox = useStore((s) => Boolean(thread && s.outbox[thread.id]?.length));
   const systemOpen = useStore((s) => Boolean(studio && thread && s.designSystemWhere[thread.id]));
   const drawerHandle = useRef<HTMLButtonElement>(null);
   // Esc closes the open transcript drawer first (ESCAPE_OWNERS keeps it from stopping the turn), unless a menu or
@@ -321,7 +324,7 @@ export function App() {
                       <p>Describe a page, screen or component. The design opens on a canvas beside this chat.</p>
                     </>
                   ) : creatorMode ? (
-                    <CreatorEmptyState />
+                    <CreatorEmptyState key={project.id} />
                   ) : project.builtin ? (
                     <>
                       <h1>What's on your mind?</h1>
@@ -362,9 +365,9 @@ export function App() {
                   aria-label={canvasFirst ? "Chat" : undefined}
                 >
                   {studio && <TodoDock threadId={thread.id} quietWhileRunning />}
-                  {thread.preset === "creator" && !hasMessages && !running && !thread.expertId ? (
+                  {thread.preset === "creator" && !hasMessages && !hasOutbox && !running && !thread.expertId ? (
                     <div className="start-thread">
-                      <CreatorEmptyState />
+                      <CreatorEmptyState key={thread.id} />
                     </div>
                   ) : (
                     <ThreadView threadId={thread.id} expertId={thread.expertId} />
@@ -379,6 +382,12 @@ export function App() {
                   ))}
                 </div>
                 <div className="thread-bar" ref={barRef}>
+                {thread.preset === "creator" && hasMessages && !thread.expertId && (
+                  <details className="creator-thread-drafts">
+                    <summary>App drafts</summary>
+                    <CreatorDraftPicker key={thread.id} />
+                  </details>
+                )}
                 {!studio && <TodoDock threadId={thread.id} />}
                 <ShellDock threadId={thread.id} />
                 <RequestDock threadId={thread.id} />
@@ -489,26 +498,100 @@ export function App() {
 /** Creator starter prompts insert into the Composer without sending. */
 function CreatorEmptyState() {
   const { setComposerDraft } = useStore.getState();
+  const project = useStore((s) => s.projects.find((p) => p.id === s.selectedProjectId));
   return (
     <>
       <h1>Extend CubiQ</h1>
-      <p>Build apps, reusable skills and MCP connectors for CubiQ.</p>
+      <p>Start an extension or resume an app draft.</p>
       <div className="empty-actions" style={{ marginTop: 16 }}>
-        <button type="button" className="button ghost" onClick={() => setComposerDraft("Build an app that ")}>
+        <button type="button" className="button ghost" onClick={() => setComposerDraft("Build a sales dashboard with sample orders and revenue by day.")}>
           Build an app
         </button>
-        <button type="button" className="button ghost" onClick={() => setComposerDraft("Create a skill that ")}>
+        <button type="button" className="button ghost" onClick={() => setComposerDraft("Create a skill that reviews a change against our release checklist.")}>
           Create a skill
         </button>
-        <button type="button" className="button ghost" onClick={() => setComposerDraft("Add an MCP connector for ")}>
+        <button type="button" className="button ghost" onClick={() => setComposerDraft("Add an MCP connector for our project issue tracker.")}>
           Add a connector
         </button>
-        <button type="button" className="button ghost" onClick={() => setComposerDraft("What apps, skills and connectors are installed, and what can I add?")}>
-          What can I add?
-        </button>
+        <button type="button" className="button ghost" disabled={!project || project.builtin} onClick={() => setComposerDraft("Design a warm editorial page theme with light and dark variants.")}>Create a page theme</button>
+        <button type="button" className="button ghost" disabled={!project || project.builtin} onClick={() => setComposerDraft("Schedule a weekday morning summary of this project's changes.")}>Schedule a prompt</button>
       </div>
+      {project?.builtin && <p className="note">Page themes and schedules need a project folder.</p>}
+      <CreatorDraftPicker />
     </>
   );
+}
+
+function CreatorDraftPicker() {
+  const projectId = useStore((s) => s.selectedProjectId);
+  const thread = useSelectedThread();
+  const tid = thread?.id ?? null;
+  const mode = useStore((s) => thread?.permissionMode ?? s.draft.permissionMode ?? s.settings?.defaultPermissionMode);
+  const [drafts, setDrafts] = useState<string[] | null>(null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+  // A creation that started before the Creator thread existed also refreshes the newly mounted picker.
+  const composerRevision = useStore((s) => s.composerDraft?.nonce);
+  useEffect(() => {
+    if (!projectId) return;
+    let current = true;
+    void api().listAppDrafts(projectId, tid).then((list) => { if (current) setDrafts(list); })
+      .catch((err) => {
+        if (current) {
+          setDrafts([]);
+          setError(String(err));
+        }
+      });
+    return () => { current = false; };
+  }, [projectId, tid, reload, composerRevision]);
+
+  const open = async (draft: string, resume: boolean, template?: string) => {
+    if (busy || (!resume && mode === "plan")) return;
+    setBusy(true);
+    setError("");
+    const selected = (id: string) => {
+      const state = useStore.getState();
+      return state.selectedProjectId === projectId && state.selectedThreadId === id;
+    };
+    let id = tid;
+    try {
+      id ??= await useStore.getState().newThread();
+      if (!id || !selected(id)) return;
+      const state = useStore.getState();
+      if (resume) {
+        const app = await api().resumeAppDraft(id, draft);
+        if (!selected(id)) return;
+        setName(draft);
+        if (app.error) state.showNotice(`${draft} can't preview yet: ${app.error}`);
+        else state.openApp(app);
+        state.setComposerDraft(`${mode === "plan" ? "Inspect" : "Continue working on"} the existing app draft ${draft} at ${JSON.stringify(app.path)}. `);
+      } else {
+        await api().openAppDraft(id, draft, template);
+        if (selected(id)) state.setComposerDraft(`Continue working on the existing app draft ${draft}. `);
+      }
+    } catch (err) {
+      if (id && selected(id)) useStore.getState().showNotice(String(err));
+    } finally {
+      setBusy(false);
+      setReload((n) => n + 1);
+    }
+  };
+
+  return <section className="creator-draft-picker" aria-label="App draft picker" aria-busy={busy}>
+    <div className="empty-actions">
+      <input aria-label="App draft name" placeholder="App draft name" value={name} onChange={(e) => setName(e.target.value)} />
+      {([["Blank", undefined], ["Widget", "widget"], ["Dashboard", "dashboard"]] as const).map(([label, template]) => (
+        <button type="button" key={label} className="button ghost" disabled={busy || mode === "plan" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)} onClick={() => void open(name, false, template)}>{label}</button>
+      ))}
+    </div>
+    {mode === "plan" && <p className="note">Plan mode can inspect drafts. Switch to Ask or Auto-edit to create one.</p>}
+    {error ? <div className="empty-actions" role="status">{error} <button type="button" className="button ghost" onClick={() => { setError(""); setReload((n) => n + 1); }}>Retry</button></div>
+      : !drafts ? <p role="status">Loading app drafts…</p>
+      : drafts.length === 0 ? <p className="note">No app drafts in this folder.</p>
+      : <div className="empty-actions">{drafts.map((draft) => <button type="button" className="button ghost" key={draft} disabled={busy} onClick={() => void open(draft, true)}>Resume {draft}</button>)}</div>}
+  </section>;
 }
 
 /** ⌘K: search threads, messages and the project's files; ">" hands off to the command palette. */

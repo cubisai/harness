@@ -72,6 +72,9 @@ export function AppThemeControls({ pluginKey, proposalId }: { pluginKey?: string
     } catch (err) { if (live.current) setError(message(err)); }
     finally { busyRef.current = false; if (live.current) setBusy(false); }
   };
+  if (appearance && state && !state.themes.length && !state.selected && !state.preview && !state.error && !error && !loading) {
+    return <span className="app-theme-status" title="Install a plugin with an app theme to add a palette.">CubiQ (default)</span>;
+  }
   return <div className={`app-theme-controls${appearance ? " app-theme-appearance" : ""}`} style={chromeSafetyStyle()} aria-busy={busy || loading}>
     {!pluginKey && !proposalId && <Select<string> value={choice} ariaLabel="App theme" disabled={busy || loading} onChange={setChoice}
       options={[{ value: "", label: "CubiQ", detail: "Default palette" }, ...(state?.themes ?? []).map((t) => ({ value: t.key, label: t.title, detail: t.error ?? (state?.selected?.key === t.key ? "Applied" : "From plugin"), disabled: !t.enabled }))]} />}
@@ -88,7 +91,6 @@ export function AppThemeControls({ pluginKey, proposalId }: { pluginKey?: string
     {theme?.error && <p className="note">{theme.error}</p>}
     {state?.error && <p className="note">{state.error}</p>}
     {error && <p className="form-error" role="alert">{error} <button type="button" className="button ghost" disabled={busy} onClick={() => void load()}>Retry</button></p>}
-    {!proposalId && !pluginKey && state && !state.themes.length && <p className="note">No plugin app themes installed. CubiQ's default palette is available.</p>}
   </div>;
 }
 

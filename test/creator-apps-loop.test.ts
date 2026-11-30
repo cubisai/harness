@@ -8,7 +8,7 @@ import { AppRegistry, appDraftsDir, decodeAppKey, encodeAppKey, projectAppsDir, 
 import { serveApp } from "../src/main/apps/serve";
 import { DraftWatcher } from "../src/main/apps/watch";
 import { chatsRoot } from "../src/main/chats";
-import { CREATOR_APP_CHECK_TOOL, CREATOR_APP_PREVIEW_TOOL, CREATOR_CONNECTOR_TEST_TOOL, creatorAppTools, shapeOf } from "../src/main/creator/app-tools";
+import { CREATOR_APP_CHECK_TOOL, CREATOR_APP_PREVIEW_TOOL, CREATOR_CONNECTOR_TEST_TOOL, creatorAppTools, listAppDrafts, resumeAppDraft, shapeOf } from "../src/main/creator/app-tools";
 import { CREATOR_PROPOSE_TOOL, creatorTools } from "../src/main/creator/tools";
 import { Store } from "../src/main/db";
 import { ExtensionService } from "../src/main/extensions/install";
@@ -278,6 +278,23 @@ function toolsFor(env: ReturnType<typeof setup>, over: Partial<Parameters<typeof
 }
 
 describe("Creator app tools", () => {
+  it("resumes complete and incomplete drafts without writing, and refuses a stale selection", () => {
+    const env = setup();
+    const dir = join(env.draftsDir, "sales");
+    const info = (key: string) => env.registry.info(key);
+    mkdirSync(dir, { recursive: true });
+    env.store.updateThread(env.thread.id, { permissionMode: "plan" });
+    expect(listAppDrafts(env.draftsDir)).toEqual(["sales"]);
+    expect(resumeAppDraft(env.draftsDir, env.thread.id, "sales", info)).toMatchObject({ path: dir, error: expect.stringContaining("app.json") });
+    expect(readdirNames(dir)).toEqual([]);
+    expect(() => resumeAppDraft(env.draftsDir, env.thread.id, "removed", info)).toThrow('No draft named "removed"');
+    expect(readdirNames(env.draftsDir)).toEqual(["sales"]);
+    writeDraft(dir, "sales", "<h1>Authored draft</h1>");
+    expect(resumeAppDraft(env.draftsDir, env.thread.id, "sales", info)).toMatchObject({ path: dir, title: "Sales" });
+    expect(resumeAppDraft(env.draftsDir, env.thread.id, "sales", info).error).toBeUndefined();
+    expect(readFileSync(join(dir, "index.html"), "utf8")).toBe("<h1>Authored draft</h1>");
+  });
+
   it("seeds a draft from the dashboard template, renames it, opens it and watches it", async () => {
     const env = setup();
     const { byName, opened, watched } = toolsFor(env);
@@ -299,8 +316,17 @@ describe("Creator app tools", () => {
     expect(existsSync(join(env.draftsDir, "clock"))).toBe(true);
     expect(opened).toEqual([]);
     env.store.updateThread(env.thread.id, { permissionMode: "plan" });
+    expect((await byName[CREATOR_APP_PREVIEW_TOOL]!.run({ name: "clock", template: "widget" })).isError).toBe(true);
+    expect(readdirSync(join(env.draftsDir, "clock"))).toEqual([]);
     expect((await byName[CREATOR_APP_PREVIEW_TOOL]!.run({ name: "later" })).isError).toBe(true);
     expect(existsSync(join(env.draftsDir, "later"))).toBe(false);
+    env.store.updateThread(env.thread.id, { permissionMode: "ask" });
+    const seeded = await byName[CREATOR_APP_PREVIEW_TOOL]!.run({ name: "clock", template: "widget" });
+    expect(JSON.parse(seeded.text)).toMatchObject({ seeded: "widget", shown: true });
+    const entry = join(env.draftsDir, "clock", "index.html");
+    writeFileSync(entry, "<h1>Authored</h1>");
+    await byName[CREATOR_APP_PREVIEW_TOOL]!.run({ name: "clock", template: "dashboard" });
+    expect(readFileSync(entry, "utf8")).toBe("<h1>Authored</h1>");
   });
 
   it("reports a broken draft instead of showing it, and won't seed in Plan mode", async () => {
@@ -327,7 +353,7 @@ describe("Creator app tools", () => {
     expect(withImage.imagePng).toBe(Buffer.from("png").toString("base64"));
     const check = vi.fn(async () => ({ ok: true, errors: [], calls: [], empty: false, text: "", size: { width: 0, height: 0 }, timedOut: false }));
     const noImage = await toolsFor(env, { takeImage: () => false, check }).byName[CREATOR_APP_CHECK_TOOL]!.run({ name: "sales" });
-    expect(check).toHaveBeenCalledWith(`d~${env.thread.id}~sales`, expect.stringContaining("cubiq-app://a/"), { scheme: "light", screenshot: false, size: { width: 900, height: 700 } });
+    expect(check).toHaveBeenCalledWith(`d~${env.thread.id}~sales`, expect.stringContaining("cubiq-app://a/"), expect.objectContaining({ sample: expect.objectContaining({ mode: "data" }), disposableStore: true, scheme: "light", screenshot: false, size: { width: 900, height: 700 } }));
     expect(noImage.imagePng).toBeUndefined();
     expect(noImage.text).toContain("No screenshot");
   });
@@ -426,6 +452,23 @@ describe("app check", () => {
     let t = 0;
     return { now: () => t, sleep: async (ms: number) => void (t += ms) };
   };
+
+  it("fails an offline sample that had rows before Retry but made no recovery call after it", async () => {
+    const tool = { server: "shop", tool: "sales_summary" };
+    const text = "Sales Sample sketchbook";
+    const { win } = fakeWindow({ calls: [tool, tool], text });
+    const probe = win.evaluateApp;
+    win.evaluateApp = async (script) => script.includes("retry.click()") ? true : probe(script);
+    const call = vi.fn();
+    const checker = new AppChecker({ createWindow: () => win, call, storeGet: () => null, storeSet: () => ({ ok: true, result: null }), ...clock() });
+    const report = await checker.check("d~t~sales", "cubiq-app://a/d~t~sales/index.html", {
+      scheme: "light", screenshot: false, sample: { mode: "offline", grants: [{ server: "shop", tools: ["sales_summary"] }] },
+    });
+    expect(report.calls.map((c) => c.status)).toEqual(["expected-error", "ok"]);
+    expect(report.errors).toContainEqual({ level: "error", message: "The sample did not recover after Retry." });
+    expect(report.ok).toBe(false);
+    expect(call).not.toHaveBeenCalled();
+  });
 
   it("runs read calls, never runs writes, collects errors and destroys its window", async () => {
     const { win, replies, evaluated } = fakeWindow({

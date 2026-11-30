@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { selectorFor } from "../src/main/browser/picker";
 import { bridgeScript, describeElement, editableText, resolveTarget, snapTarget, type SelectionTarget, restyledHref } from "../src/main/design/bridge";
+import { readSelected } from "../src/shared/selection";
 
 /** A minimal fake element: only the DOM surface the bridge helpers touch. */
 interface Fake {
@@ -76,6 +77,17 @@ describe("snapTarget", () => {
 });
 
 describe("describeElement", () => {
+  it("keeps the document root in a selection from a page-overflow finding", () => {
+    const root = asElement(make({ tag: "html" }));
+    vi.stubGlobal("document", { documentElement: root });
+    try {
+      const element = describeElement(root, selectorFor);
+      expect(readSelected(element)).toMatchObject({ selector: "html", tag: "html" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps a valid data-agent-id and drops an invalid one", () => {
     const good = make({ tag: "div", attrs: { "data-agent-id": "hero_1" } });
     expect(describeElement(asElement(good), sel).id).toBe("hero_1");

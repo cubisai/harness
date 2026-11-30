@@ -44,7 +44,8 @@ export interface OwnedServer {
   startedAt: number;
   /** Last 200 stdout/stderr lines. */
   output: string[];
-  /** Exit code, or null while running. */
+  state: "starting" | "running" | "exited";
+  /** Exit code (-1 for a signal), or null before exit. */
   exited: number | null;
 }
 
@@ -95,26 +96,35 @@ export class DevServers {
   async start(projectId: string, cwd: string, d: DevScript): Promise<OwnedServer> {
     const id = `${projectId}:${d.script}`;
     const existing = this.servers.get(id);
-    if (existing && existing.exited === null) {
+    if (existing && existing.state !== "exited") {
       throw new Error(`Already running: ${d.script} on port ${d.port} (owned by CubiQ).`);
     }
-    if (await this.probe(d.port)) {
-      throw new Error(`Port ${d.port} is already in use; a server is probably running there. Open http://localhost:${d.port} instead of starting another.`);
-    }
-    const child = this.spawnFn(packageManager(cwd), ["run", d.script], cwd);
     const server: OwnedServer = {
       id,
       projectId,
       cwd,
       script: d.script,
       port: d.port,
-      pid: child.pid ?? -1,
+      pid: -1,
       startedAt: Date.now(),
       output: [],
+      state: "starting",
       exited: null,
     };
     this.servers.set(id, server);
+    let child: ChildProcess;
+    try {
+      const occupied = await this.probe(d.port);
+      if (this.servers.get(id) !== server) throw new Error(`Stopped before starting ${d.script}.`);
+      if (occupied) throw new Error(`Port ${d.port} is already in use; a server is probably running there. Open http://localhost:${d.port} instead of starting another.`);
+      child = this.spawnFn(packageManager(cwd), ["run", d.script], cwd);
+      server.pid = child.pid ?? -1;
+    } catch (err) {
+      if (this.servers.get(id) === server) this.servers.delete(id);
+      throw err;
+    }
     const append = (chunk: string): void => {
+      if (this.servers.get(id) !== server) return;
       for (const line of chunk.split(/\r?\n/)) {
         if (!line) continue;
         server.output.push(line);
@@ -137,23 +147,24 @@ export class DevServers {
         if (settled) return;
         settled = true;
         stopPolling();
-        this.stop(id);
+        if (this.servers.get(id) === server) this.stop(id);
         reject(new Error(`${d.script} didn't open port ${d.port} within ${Math.round(this.readyTimeoutMs / 1000)} s:\n${tail(server.output)}`));
       }, this.readyTimeoutMs);
 
-      child.once("exit", (code) => {
-        server.exited = code;
+      child.once("exit", (code, signal) => {
+        server.state = "exited";
+        server.exited = code ?? -1;
         if (settled) return;
         settled = true;
         stopPolling();
-        this.servers.delete(id);
-        reject(new Error(`${d.script} exited with code ${code ?? "?"} before port ${d.port} opened:\n${tail(server.output)}`));
+        if (this.servers.get(id) === server) this.servers.delete(id);
+        reject(new Error(`${d.script} exited with ${signal ?? `code ${code ?? "?"}`} before port ${d.port} opened:\n${tail(server.output)}`));
       });
       child.once("error", (err) => {
         if (settled) return;
         settled = true;
         stopPolling();
-        this.servers.delete(id);
+        if (this.servers.get(id) === server) this.servers.delete(id);
         reject(err instanceof Error ? err : new Error(String(err)));
       });
 
@@ -166,7 +177,9 @@ export class DevServers {
           open = false;
         }
         if (settled) return;
+        if (this.servers.get(id) !== server) { settled = true; stopPolling(); reject(new Error(`Stopped ${d.script}.`)); return; }
         if (open) {
+          server.state = "running";
           settled = true;
           stopPolling();
           resolve();
@@ -196,6 +209,7 @@ export class DevServers {
       // Already gone.
     }
     const hardKill = setTimeout(() => {
+      if (server.exited !== null) return;
       try {
         process.kill(-server.pid, "SIGKILL");
       } catch {

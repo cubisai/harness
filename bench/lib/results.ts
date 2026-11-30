@@ -9,6 +9,7 @@ import type { RunResult } from "./types";
 
 /** One run, flat: what the summaries and day-to-day deltas need. */
 export interface RunRow {
+  codeMode?: string;
   date: string;
   task: string;
   /** Rows written before suites existed read as "behaviour". */
@@ -38,6 +39,8 @@ export interface RunRow {
   tokensIn: number;
   cacheRead: number;
   cacheWrite: number;
+  reportedCacheRead?: number | null;
+  reportedCacheInput?: number | null;
   tokensOut: number;
   costUsd: number | null;
   durationMs: number;
@@ -66,17 +69,18 @@ const COLUMNS: (keyof RunRow)[] = [
   "date", "suite", "tier", "task", "agent", "model", "trial", "status", "pass", "score", "todoOk", "runCodeOk", "skillsOk", "memoryOk",
   "todoUpdates", "todoBeforeEdit", "todoClosed", "tools", "runCode", "runCodeFailed", "look", "shell", "edit", "tokensIn", "cacheRead", "cacheWrite",
   "tokensOut", "costUsd", "durationMs", "skills", "memReads", "memWrites", "checkFirstOk", "fixRounds", "checkFinalOk", "evidence", "verifyRuns",
-  "health", "lessons", "commit", "dirty", "versions", "why",
+  "health", "lessons", "commit", "dirty", "versions", "why", "codeMode", "reportedCacheRead", "reportedCacheInput",
 ];
 const BOOLS = new Set<keyof RunRow>(["pass", "todoOk", "runCodeOk", "skillsOk", "memoryOk", "todoBeforeEdit", "todoClosed", "checkFirstOk", "checkFinalOk", "dirty"]);
 const NUMS = new Set<keyof RunRow>(["trial", "score", "todoUpdates", "tools", "runCode", "runCodeFailed", "look", "shell", "edit", "tokensIn", "cacheRead", "cacheWrite", "tokensOut", "costUsd", "durationMs", "memReads", "memWrites", "fixRounds", "evidence", "verifyRuns", "lessons"]);
 /** Columns that can be empty on purpose (unknown), not zero. */
-const NULLABLE_NUMS = new Set<keyof RunRow>(["costUsd"]);
+const NULLABLE_NUMS = new Set<keyof RunRow>(["costUsd", "reportedCacheRead", "reportedCacheInput"]);
 
 export function toRow(r: RunResult): RunRow {
   const m = r.metrics;
   return {
     date: r.date,
+    codeMode: r.codeMode ?? "",
     task: r.task,
     suite: r.suite,
     tier: r.tier ?? "",
@@ -102,6 +106,8 @@ export function toRow(r: RunResult): RunRow {
     tokensIn: m.tokens.input,
     cacheRead: m.tokens.cacheRead,
     cacheWrite: m.tokens.cacheWrite,
+    reportedCacheRead: m.promptCache?.read ?? null,
+    reportedCacheInput: m.promptCache?.input ?? null,
     tokensOut: m.tokens.output,
     costUsd: m.costUsd,
     durationMs: m.durationMs,
@@ -172,7 +178,7 @@ export function fromCsv(text: string): RunRow[] {
     header.forEach((name, i) => {
       const key = name as keyof RunRow;
       const raw = fields[i] ?? "";
-      row[key] = BOOLS.has(key) ? (raw === "" ? null : raw === "1") : NUMS.has(key) ? (raw === "" ? (NULLABLE_NUMS.has(key) ? null : 0) : Number(raw)) : raw;
+      row[key] = BOOLS.has(key) ? (raw === "" ? null : raw === "1") : NULLABLE_NUMS.has(key) ? (raw === "" ? null : Number(raw)) : NUMS.has(key) ? Number(raw) : raw;
     });
     // Columns added later: older rows read as their defaults.
     for (const key of COLUMNS) if (!(key in row)) row[key] = BOOLS.has(key) ? null : NUMS.has(key) && !NULLABLE_NUMS.has(key) ? 0 : NULLABLE_NUMS.has(key) ? null : "";
@@ -189,7 +195,7 @@ export function readHistory(resultsDir: string): RunRow[] {
   return existsSync(file) ? fromCsv(readFileSync(file, "utf8")) : [];
 }
 
-const runKey = (r: RunRow) => `${r.date}|${r.task}|${r.agent}|${r.model}|${r.trial}`;
+const runKey = (r: RunRow) => `${r.date}|${r.task}|${r.agent}|${r.model}|${r.trial}|${r.codeMode ?? ""}`;
 
 /** Adds the runs to history.csv; a rerun of the same date, task, agent, model and trial replaces the old row. */
 export function appendHistory(resultsDir: string, rows: RunRow[]): void {
