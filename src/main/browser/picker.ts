@@ -21,6 +21,7 @@ export interface PickedElement {
  */
 export function selectorFor(el: Element): string {
   if (el.id && document.querySelectorAll(`#${CSS.escape(el.id)}`).length === 1) return `#${CSS.escape(el.id)}`;
+  if (el === document.documentElement) return el.tagName.toLowerCase();
   const parts: string[] = [];
   let cur: Element | null = el;
   while (cur && cur !== document.documentElement && parts.length < 5) {

@@ -88,13 +88,13 @@ export function createTaskTool(opts: TaskToolOptions): LoopTool {
     definition: {
       name: TASK_TOOL,
       description:
-        "Start a read-only explore subagent for a self-contained research question (where is X, how does Y work, find all Z). It can read, glob and grep but not edit or run commands, and it doesn't see this conversation, so write a complete prompt. Several task calls in one step run in parallel. Returns the subagent's report." +
-        (team.length ? `\n\nOr hand a step to a team member: set \`agent\` to its id. Members:\n${memberLines}` : ""),
+        "Delegate a substantial, separate code investigation or independent review. For a quick lookup or a step that depends on your current work, use your own tools first. A child sees only its brief: include the question, paths, relevant constraints and evidence to return. It can read, glob and grep; keep edits, shell, Browser, Design and MCP calls with the lead. Parallel calls work best for non-overlapping questions. Returns a report for you to verify." +
+        (team.length ? `\n\nFor a named teammate, set \`agent\` to its id. Members also have the team channel; share any connector evidence they need in the brief. Members:\n${memberLines}` : ""),
       parameters: {
         type: "object",
         properties: {
           description: { type: "string", description: "3-5 word label" },
-          prompt: { type: "string", description: "The full task for the subagent" },
+          prompt: { type: "string", description: "Self-contained brief with the question, relevant paths and constraints, and expected evidence" },
           ...(team.length ? { agent: { type: "string", enum: team.map((m) => m.id), description: "A team member id; omit for the explore subagent" } } : {}),
         },
         required: ["description", "prompt"],

@@ -16,6 +16,7 @@ import { automationDigest } from "../creator/automations";
 import { describeSchedule } from "../automations/schedule";
 import type { PluginBundles } from "../apps/bundles";
 import { contributionViews } from "../apps/parts";
+import { previewSkillInvocation } from "../skills/compose";
 
 const CHANGED_AFTER_REVIEW = "Proposal changed after review; create a new proposal.";
 const STAGING_DIR_RE = /^\..+\.staging-[0-9a-f]+$/;
@@ -149,6 +150,7 @@ export class ExtensionService {
           description: proposal.draft.description,
           files: sorted.map((f) => ({ path: f.path, bytes: Buffer.byteLength(f.content, "utf-8") })),
           skillMd,
+          invocation: previewSkillInvocation(proposal.draft.name, skillMd),
         },
       };
     }

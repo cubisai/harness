@@ -75,6 +75,7 @@ export interface CheckOptions {
   sample?: { mode: SampleMode; grants: { server: string; tools: string[] }[] };
   disposableStore?: boolean;
   allowedGrants?: { server: string; tools: string[] }[];
+  connectorCall?: AppCheckDeps["call"];
   scheme: "light" | "dark";
   screenshot: boolean;
   /** The size the app shows at (its placement's); default 900×700. */
@@ -151,7 +152,7 @@ export class AppChecker {
     const started = this.now();
     const sample = opts.sample ? appSample(opts.sample.mode, opts.sample.grants) : null;
     const scratch = sample?.store ?? (opts.disposableStore ? new Map<string, unknown>() : null);
-    let recovered = false;
+    let retryAt: number | null = null;
     try {
       await win.load(CHECK_HOST_URL);
       const vars: Record<string, string> = {};
@@ -186,7 +187,7 @@ export class AppChecker {
             }
             const t0 = this.now();
             pending++;
-            const response = sample ? Promise.resolve(sample.call(m.server, m.tool)) : this.deps.call(key, m.server, m.tool, args);
+            const response = sample ? Promise.resolve(sample.call(m.server, m.tool)) : (opts.connectorCall ?? this.deps.call)(key, m.server, m.tool, args);
             void (response as Promise<AppCallResult>)
               .then(async (r) => {
                 const ms = this.now() - t0;
@@ -222,9 +223,9 @@ export class AppChecker {
         }
         const t = this.now();
         if (loadedAt !== null && t - loadedAt >= MIN_AFTER_LOAD_MS && pending === 0 && t - lastActivity >= QUIET_MS) {
-          if (opts.sample?.mode === "offline" && !recovered) {
-            recovered = Boolean(await win.evaluateApp(`(() => { if (!document.body.innerText.includes(${JSON.stringify(SAMPLE_OFFLINE)})) return false; const retry = [...document.querySelectorAll('button')].find(b => b.getClientRects().length && !b.disabled && b.innerText.trim() === 'Retry'); if (!retry) return false; retry.click(); return true; })()`));
-            if (recovered) { lastActivity = this.now(); continue; }
+          if (opts.sample?.mode === "offline" && retryAt === null) {
+            const clicked = calls.some((c) => c.status === "expected-error") && await win.evaluateApp(`(() => { if (!document.body.innerText.includes(${JSON.stringify(SAMPLE_OFFLINE)})) return false; const retry = [...document.querySelectorAll('button')].find(b => b.getClientRects().length && !b.disabled && b.innerText.trim() === 'Retry'); if (!retry) return false; retry.click(); return true; })()`);
+            if (clicked) { retryAt = calls.length; lastActivity = this.now(); continue; }
             errors.push({ level: "error", message: "Expected the offline message and an actionable Retry button." });
           }
           break;
@@ -243,6 +244,9 @@ export class AppChecker {
       if (opts.sample && (opts.sample.mode !== "data" || opts.sample.grants.some((g) => g.server === "shop" && g.tools.includes("sales_summary")))) {
         const expected = opts.sample.mode === "empty" ? "No sales in this period" : SAMPLE_PRODUCT;
         if (!calls.some((c) => c.status === "ok") || !probe?.text.includes(expected)) errors.push({ level: "error", message: `Sample view did not show: ${expected}` });
+      }
+      if (retryAt !== null && (!calls.slice(retryAt).some((c) => c.status === "ok") || probe?.text.includes(SAMPLE_OFFLINE))) {
+        errors.push({ level: "error", message: "The sample did not recover after Retry." });
       }
       const failed = errors.some((e) => e.level === "error") || calls.some((c) => c.status === "error");
       return {

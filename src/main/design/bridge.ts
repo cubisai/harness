@@ -81,6 +81,8 @@ export type CanvasMessage =
   | { source: "cubiq-canvas"; type: "apply-text"; target: { id?: string; selector: string; tag: string; text: string }; value: string }
   | { source: "cubiq-canvas"; type: "read-theme"; names: string[] }
   | { source: "cubiq-canvas"; type: "set-selection"; targets: { id?: string; selector: string; tag: string; text: string }[] }
+  | { source: "cubiq-canvas"; type: "reveal-finding"; selector: string }
+  | { source: "cubiq-canvas"; type: "read-flow-location"; request: number }
   | { source: "cubiq-canvas"; type: "clear-selection" }
   | { source: "cubiq-canvas"; type: "set-tweak"; attr?: string; var?: string; value: string }
   /** A device frame is shown around the page: hide its scrollbars (it still scrolls), like a phone or tablet does. */
@@ -432,12 +434,6 @@ export function designBridge(
   const post = (type: string, data?: Record<string, unknown>): void => {
     parent.postMessage({ source: "cubiq-design", type, ...(data ?? {}), ...(nonce ? { nonce } : {}) }, "*");
   };
-  document.addEventListener("click", (event) => {
-    if (!event.isTrusted || !(event.target instanceof Element)) return;
-    const link = event.target.closest("a[href], [data-goto]");
-    const dest = link?.getAttribute("href") ?? link?.getAttribute("data-goto");
-    if (dest) post("follow-link", { url: new URL(dest, location.href).href });
-  }, true);
 
   const reportTweaks = (): void => {
     const el = document.getElementById("cubiq-tweaks");
@@ -1278,6 +1274,8 @@ export function designBridge(
       targets?: unknown;
       pins?: unknown;
       findings?: unknown;
+      selector?: unknown;
+      request?: unknown;
       target?: unknown;
       prop?: unknown;
       color?: unknown;
@@ -1368,6 +1366,8 @@ export function designBridge(
       const restore = (): void => window.scrollTo(x, y);
       restore();
       if (document.readyState === "loading") window.addEventListener("load", restore, { once: true });
+    } else if (data.type === "read-flow-location") {
+      if (typeof data.request === "number") post("flow-location", { request: data.request, path: location.pathname });
     } else if (data.type === "pick") {
       allowEdit = data.edit !== false;
       if (typeof data.color === "string" && /^[#(),.%\w\s-]{1,40}$/.test(data.color)) selectColor = data.color;
@@ -1439,6 +1439,15 @@ export function designBridge(
         themeWatch.addEventListener("change", () => themeRead?.());
       }
       themeRead = send;
+    } else if (data.type === "reveal-finding") {
+      if (typeof data.selector !== "string") return;
+      let el: Element | null;
+      try { el = document.querySelector(data.selector); } catch { return; }
+      if (!el) { report(1); return; }
+      el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      selected = [el];
+      redraw();
+      report(0);
     } else if (data.type === "set-selection") {
       const targets = data.targets;
       if (!Array.isArray(targets)) return;

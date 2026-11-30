@@ -939,13 +939,14 @@ export function Composer({
             {beforeModel}
             {model}
             {meters}
-            {(running || admitting) && (
+            {/* One button: Stop while a turn runs and the box is empty; typing turns it into Send (queue). Esc still stops. */}
+            {(running || admitting) && !canSend && (
               <button className="send stop" title="Stop (clears queued messages)" onClick={() => threadId && void interruptThread(threadId)}>
                 <Beam />
                 <IconStop />
               </button>
             )}
-            {((!running && !admitting) || canSend) && (
+            {(!(running || admitting) || canSend) && (
               <button className="send" title={running ? "Queue for the next turn" : "Send"} disabled={!canSend} onClick={submit}>
                 {/* Ready to send: the beam invites the click. */}
                 {canSend && <Beam />}

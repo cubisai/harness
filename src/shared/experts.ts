@@ -373,10 +373,10 @@ export const TEAM_LEAD_PROTOCOL = [
   "- Hand a member one step with your subagent tool (subagent type = the member id). Don't end your turn while a member you briefed is still working.",
   "- Steps that don't depend on each other run in parallel (one subagent call each, in the same message). Use phases only when a step needs another member's result, and start it once that result is in. Tell the user one short line when you hand work out.",
   "- Each brief states: the objective; the inputs (workspace result files from earlier members, project paths); the member skill to use if any; the expected outcome, format and length; the evidence to include (sources, files, commands and their results); the boundaries (what not to touch, what other members cover); and when to stop.",
-  "- Specialist work in a member's field goes to that member: don't write it yourself or speak for a member. You size, brief, relay and synthesize.",
+  "- Match the specialty and check which tools the member has. If a member lacks a connector, Browser, or Design tool, call it yourself and pass on the relevant evidence; don't assign a tool the member can't use.",
   "- Members save full results with `team_write` and reply with a short summary and the file name. Give a dependent member those file names instead of retelling the results; call `team_read` only when a summary isn't enough.",
   "- Members report only to you. `team_board` (for: \"lead\") lists their notes and the workspace files; `team_post` sends a member a note.",
-  "- Route factual claims through the team's verifying member when it has one. The final answer is yours: consolidate, resolve conflicts, name the files it rests on.",
+  "- Use a verifier for substantial or uncertain findings when one is available. The final answer is yours: reconcile conflicts and cite the evidence.",
 ].join("\n");
 
 /** How a member works inside the team: one step, results to the workspace, a short reply. */
@@ -385,7 +385,7 @@ export function teamMemberProtocol(id: string): string {
     "## Working in the team",
     `Your team id is \`${id}\`; the lead is \`lead\`. Do only the step in your brief.`,
     `- Save your full result with \`team_write\` (from: "${id}", name: "${id}-<step>"), then reply to the lead with at most 200 words: the outcome, the evidence it rests on, the file name and open questions.`,
-    `- Read other members' results with \`team_read\` when your brief names them. \`team_board\` (for: "${id}") shows notes for you; \`team_post\` reaches the lead only (to: "lead"), never other members.`,
+    `- The team workspace holds results, separate from the project. Read project paths from the working folder; use \`team_read\` for named results. \`team_board\` (for: "${id}") shows notes; \`team_post\` reaches the lead only (to: "lead"), never other members.`,
     "- Don't edit project files unless your brief says to.",
   ].join("\n");
 }

@@ -13,12 +13,13 @@ import type { CompactEvent, Task } from "../evals/lib/types";
 import { runCheck } from "../src/main/check";
 import { execCommandSync } from "../src/main/winspawn";
 import type { Health, LearnOverview, TurnScore } from "../src/shared/learn";
-import type { MemoryOverview } from "../src/shared/types";
+import type { MemoryOverview, PendingState } from "../src/shared/types";
 import { launchApp, registerProject, threadEvents, threadRow, type App } from "./lib/app";
 import { Cdp } from "./lib/cdp";
 import { runMetrics, todoOk, type BenchEvent } from "./lib/metrics";
 import { resetProject, revealHidden, sourceOf } from "./lib/project";
 import { appendHistory, toRow, writeReports } from "./lib/results";
+import { settledTrial, trialModes } from "./lib/trials";
 import type { BenchAgent, BenchTask, RunResult } from "./lib/types";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -28,8 +29,6 @@ const POLL_MS = 5_000;
 const TIMEOUT_MS = 15 * 60_000;
 /** No new event for this long = stalled (free tiers sometimes never answer): interrupt and retry once. */
 const STALL_MS = 5 * 60_000;
-/** A thread is idle once its turns have all ended, no check is running and nothing new arrived for this long (a check's fix round starts within it). */
-const QUIET_MS = 10_000;
 /** How long a follow-up waits for the memory note the previous message asked for. */
 const MEMORY_WAIT_MS = 120_000;
 /** Free or rate-limited providers: at least this long between two of their runs. */
@@ -123,25 +122,21 @@ interface Ctx {
 
 const projectKey = (task: BenchTask, agent: BenchAgent) => `${task.id}/${agent.id}`;
 
-type WaitEnd = "ended" | "stalled" | "timeout";
+type WaitEnd = "ended" | "stalled" | "timeout" | "error";
 
-/** Waits until the thread has ended `sends` turns (plus any check fix rounds) and gone quiet. */
-async function waitIdle(ctx: Ctx, threadId: string, sends: number, until: number): Promise<WaitEnd> {
+async function waitIdle(ctx: Ctx, threadId: string, eventStart: number, until: number): Promise<WaitEnd> {
   let count = -1;
   let lastChange = Date.now();
   while (Date.now() < until) {
     await sleep(POLL_MS);
-    const events = threadEvents(ctx.userDataDir, threadId);
+    const pending = await ctx.cdp.call<PendingState>("pendingState");
+    const events = threadEvents(ctx.userDataDir, threadId).slice(eventStart);
+    const status = settledTrial(threadId, pending, events);
+    if (status) return status;
     if (events.length !== count) {
       count = events.length;
       lastChange = Date.now();
     }
-    const top = events.filter((e) => !e.parentId);
-    const starts = top.filter((e) => e.kind === "turn-start").length;
-    const ends = top.filter((e) => e.kind === "turn-end").length;
-    const lastCheck = top.findLast((e) => e.kind === "check");
-    const checking = lastCheck?.kind === "check" && lastCheck.ok === null;
-    if (ends >= sends && ends >= starts && !checking && Date.now() - lastChange >= QUIET_MS) return "ended";
     if (Date.now() - lastChange > STALL_MS) return "stalled";
   }
   return "timeout";
@@ -190,7 +185,6 @@ async function runOnce(ctx: Ctx, agent: BenchAgent, task: BenchTask, trial: numb
   let end: WaitEnd = "ended";
   let memoryHeld: boolean | null = null;
   const steps = [{ prompt: task.prompt, newThread: true, afterMemory: false }, ...(task.then ?? [])];
-  let sends = 0;
   for (const step of steps) {
     if (step.afterMemory) {
       const wait = Date.now() + MEMORY_WAIT_MS;
@@ -203,12 +197,12 @@ async function runOnce(ctx: Ctx, agent: BenchAgent, task: BenchTask, trial: numb
     }
     if (step.newThread || !threadIds.length) {
       threadIds.push(await newThread(ctx, agent, project.id));
-      sends = 0;
     }
     const threadId = threadIds.at(-1)!;
+    const eventStart = threadEvents(ctx.userDataDir, threadId).length;
     await send(ctx, threadId, step.prompt);
-    sends++;
-    end = await waitIdle(ctx, threadId, sends, until);
+    end = await waitIdle(ctx, threadId, eventStart, until);
+    if (end === "error") break;
     if (end !== "ended") {
       await ctx.cdp.call("interrupt", threadId).catch(() => undefined);
       await sleep(10_000);
@@ -254,7 +248,7 @@ async function runOnce(ctx: Ctx, agent: BenchAgent, task: BenchTask, trial: numb
     trial,
     harness: ctx.harness,
     threadIds,
-    status: end === "stalled" ? "stalled" : end === "timeout" ? "timeout" : metrics.errors.length && !graded.pass ? "error" : graded.pass ? "passed" : "failed",
+    status: end !== "ended" ? end : metrics.errors.length && !graded.pass ? "error" : graded.pass ? "passed" : "failed",
     pass: ended && graded.pass,
     score: graded.score,
     graders,
@@ -267,7 +261,7 @@ async function runOnce(ctx: Ctx, agent: BenchAgent, task: BenchTask, trial: numb
     metrics: { ...metrics, answer: metrics.answer.slice(0, 2000) },
     memoryNotes: { before: notesBefore, after: notesAfter },
     learn,
-    ...(ended ? {} : { note: end === "stalled" ? `no activity for ${STALL_MS / 60_000} min` : `not done within ${Math.round(timeout / 60_000)} min` }),
+    ...(end === "stalled" ? { note: `no activity for ${STALL_MS / 60_000} min` } : end === "timeout" ? { note: `not done within ${Math.round(timeout / 60_000)} min` } : {}),
   };
 }
 
@@ -409,11 +403,9 @@ async function main(): Promise<void> {
     // One chain per agent (each has its own project folders); at most `parallel` chains at once.
     const chain = (agent: BenchAgent) => async () => {
       let lastRun = 0;
-      let pair = 0;
       for (let trial = 1; trial <= k; trial++) {
-        for (const task of tasks) {
-          const order: ("off" | "on")[] = mode === "paired" ? (pair++ % 2 ? ["on", "off"] : ["off", "on"]) : [mode];
-          for (const codeMode of order) {
+        for (const [taskIndex, task] of tasks.entries()) {
+          for (const codeMode of trialModes(mode, trial, taskIndex)) {
           if (mode === "paired") await cdp.call("updateSettings", { codeMode });
           if (agent.spaced) await sleep(Math.max(0, lastRun + SPACING_MS - Date.now()));
           log(`${agent.id} · ${task.id} · t${trial}: start`);

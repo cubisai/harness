@@ -80,7 +80,9 @@ describe("renderer chrome palette ownership", () => {
   });
   it("renders empty/default, proposal preview-only and installed selected states", () => {
     useStore.setState({ appThemes: { ...state(1), active: null } });
-    expect(renderToStaticMarkup(<AppThemeControls />)).toContain("No plugin app themes installed");
+    const empty = renderToStaticMarkup(<AppThemeControls />);
+    expect(empty).toContain("CubiQ (default)");
+    expect(empty).not.toContain('aria-haspopup="listbox"');
     const proposal = renderToStaticMarkup(<AppThemeControls proposalId="proposal" />);
     expect(proposal).toContain("Preview theme"); expect(proposal).not.toContain("Apply theme"); expect(proposal).toContain("Install first");
     useStore.setState({ appThemes: { ...state(2), selected: { key: "g~palette", hash: "hash" }, themes: [{ key: "g~palette", hash: "hash", revision: "revision", title: "Palette", enabled: true, theme: state(2).active! }] } });

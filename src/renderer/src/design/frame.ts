@@ -2,6 +2,7 @@
 
 import { MAX_SELECTED, readSelected, type SelectedElement } from "../../../shared/selection";
 import type { DesignDevice } from "../../../shared/types";
+import { REVIEW_VIEWPORTS } from "../../../shared/design";
 
 export type Viewport = "fit" | "mobile" | "tablet" | "desktop" | "slide";
 export type Zoom = "fit" | 0.5 | 0.75 | 1 | 1.5;
@@ -26,9 +27,9 @@ export function deviceFor(viewport: Viewport): DeviceKind | null {
 
 export const VIEWPORTS: { value: Viewport; label: string; detail: string; size: { width: number; height: number } | null }[] = [
   { value: "fit", label: "Fit", detail: "The canvas's own size", size: null },
-  { value: "mobile", label: "Mobile", detail: "390 × 844", size: { width: 390, height: 844 } },
-  { value: "tablet", label: "Tablet", detail: "768 × 1024", size: { width: 768, height: 1024 } },
-  { value: "desktop", label: "Desktop", detail: "1440 × 900", size: { width: 1440, height: 900 } },
+  { value: "mobile", label: "Mobile", detail: "390 × 844", size: REVIEW_VIEWPORTS.mobile },
+  { value: "tablet", label: "Tablet", detail: "768 × 1024", size: REVIEW_VIEWPORTS.tablet },
+  { value: "desktop", label: "Desktop", detail: "1440 × 900", size: REVIEW_VIEWPORTS.desktop },
   { value: "slide", label: "Slide", detail: "1920 × 1080", size: { width: 1920, height: 1080 } },
 ];
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CalendarClock } from "lucide-react";
 import type { AutomationInput, AutomationNotice, AutomationPermissions, AutomationTemplate, AutomationView, AutomationsOverview, MissedPolicy, Schedule } from "../../../shared/automations";
+import { INTERVAL_MINUTES } from "../../../shared/automation-schedule";
 import { api } from "../api";
 import { useStore } from "../store";
 import { Select } from "./Select";
@@ -273,6 +274,7 @@ export function AutomationsTab({ overview: initial }: { overview?: AutomationsOv
 
   const selectedTemplate = draft ? data.templates.find((t) => t.id === draft.template) : undefined;
   const ownedView = draft?.id ? data.automations.find((a) => a.id === draft.id) : undefined;
+  const lastRun = ownedView?.lastRun;
 
   return (
     <div className="library-split automations-tab">
@@ -295,6 +297,7 @@ export function AutomationsTab({ overview: initial }: { overview?: AutomationsOv
           >
             <PluginOwnerNote owner={ownedView?.owner} onManage={() => useStore.setState({ libraryTab: "apps" })} />
             {ownedView?.unavailable && <p className="form-error">{ownedView.unavailable}</p>}
+            {lastRun?.status === "cancelled" && lastRun.error && <p className="note">Last run cancelled: {lastRun.error}</p>}
             {draft.id === undefined && (
               <div className="automations-row">
                 <span className="label">Template</span>
@@ -332,7 +335,8 @@ export function AutomationsTab({ overview: initial }: { overview?: AutomationsOv
                     <input
                       className="text-input"
                       type="number"
-                      min={5}
+                      min={INTERVAL_MINUTES.min}
+                      max={INTERVAL_MINUTES.max}
                       value={draft.schedule.everyMinutes}
                       aria-label="Minutes between runs"
                       onChange={(e) => setDraft({ ...draft, schedule: { kind: "interval", everyMinutes: Number(e.target.value) } })}

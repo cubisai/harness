@@ -1,14 +1,29 @@
 import { describe, expect, it } from "vitest";
+import { normalizeUsage } from "../src/main/usage";
 import { withoutDelegation } from "../bench/lib/guides";
 import { isVerifyCommand, runMetrics, todoOk, toolClass, type BenchEvent } from "../bench/lib/metrics";
 import { fromCsv, toCsv, toRow, type RunRow } from "../bench/lib/results";
 import { cells, flags, overview, summarize, type Cell } from "../bench/lib/summary";
 import type { RunResult } from "../bench/lib/types";
+import { settledTrial, trialModes } from "../bench/lib/trials";
 
 const use = (name: string, id = name, parentId?: string): BenchEvent => ({ kind: "tool-use", toolUseId: id, name, summary: name, ...(parentId ? { parentId } : {}) });
 const result = (id: string, isError = false): BenchEvent => ({ kind: "tool-result", toolUseId: id, isError, summary: "" });
 const plan = (...status: ("pending" | "in_progress" | "completed")[]): BenchEvent => ({ kind: "plan", entries: status.map((s, i) => ({ content: `part ${i}`, status: s })) });
 const end = (o: Partial<Extract<BenchEvent, { kind: "turn-end" }>> = {}): BenchEvent => ({ kind: "turn-end", costUsd: 0.01, inputTokens: 100, outputTokens: 50, durationMs: 20_000, ...o });
+
+it("alternates each task's mode order even when a suite has two tasks", () => {
+  expect([0, 1].map(i => trialModes("paired", 1, i))).toEqual([["off", "on"], ["on", "off"]]);
+  expect([0, 1].map(i => trialModes("paired", 2, i))).toEqual([["on", "off"], ["off", "on"]]);
+});
+
+it("waits for automatic rounds but settles an idle driver startup failure without a turn-end", () => {
+  const idle = { running: [], queued: [] };
+  expect(settledTrial("t", { ...idle, running: ["t"] }, [end()])).toBeNull();
+  expect(settledTrial("t", { ...idle, queued: ["t"] }, [])).toBeNull();
+  expect(settledTrial("t", idle, [{ kind: "error", message: "Could not start" }])).toBe("error");
+  expect(settledTrial("t", idle, [end()])).toBe("ended");
+});
 
 describe("toolClass", () => {
   it("maps every agent's names onto one set", () => {
@@ -68,6 +83,15 @@ describe("runMetrics", () => {
     expect(m.durationMs).toBe(40_000);
     expect(m.costUsd).toBeNull();
     expect(m.steps).toBe(3);
+  });
+
+  it("counts measured cache input without including unreported or estimated turns", () => {
+    const unreported = end({ usage: normalizeUsage({ inputTokens: 500, outputTokens: 1 }) });
+    const estimated = end({ usage: normalizeUsage({ inputTokens: 500, outputTokens: 1, cacheReadTokens: 20, provenance: "estimated" }) });
+    const miss = end({ usage: normalizeUsage({ inputTokens: 40, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 10 }) });
+    const hit = end({ usage: normalizeUsage({ inputTokens: 10, outputTokens: 1, cacheReadTokens: 90 }) });
+    expect(runMetrics([unreported, estimated]).promptCache).toBeUndefined();
+    expect(runMetrics([unreported, estimated, miss, hit]).promptCache).toEqual({ read: 90, input: 150 });
   });
 
   it("finds skill sentinels anywhere, collects errors and the last answer", () => {
@@ -189,6 +213,22 @@ describe("v2 metrics", () => {
     const old = "date,task,agent,model,trial,status,pass,todoOk,runCodeOk,skillsOk,costUsd,durationMs\n2026-10-22,build-cli,claude-sonnet,sonnet,1,passed,1,1,,,0.08,13000\n";
     const [row] = fromCsv(old);
     expect(row).toMatchObject({ suite: "behaviour", score: 1, memoryOk: null, memWrites: 0, checkFirstOk: null, costUsd: 0.08, health: "" });
+    expect(row?.reportedCacheRead).toBeNull();
+  });
+
+  it("reports paired modes separately and weights cache reads without treating unknown as zero", () => {
+    const rows: RunRow[] = [
+      { ...run({}), codeMode: "on", reportedCacheRead: 900, reportedCacheInput: 1_000 },
+      { ...run({}), codeMode: "on", reportedCacheRead: 0, reportedCacheInput: 100 },
+      { ...run({}), codeMode: "on", tokensIn: 2_000 },
+      { ...run({}), codeMode: "off", reportedCacheRead: 0, reportedCacheInput: 100 },
+      { ...run({}), tokensIn: 1_000 },
+    ];
+    const parsed = fromCsv(toCsv(rows));
+    expect([...cells(parsed).values()].map((cell) => [cell.codeMode, cell.cacheShare])).toEqual([["on", 900 / 1_100], ["off", 0], ["", null]]);
+    const report = summarize({ date: "2026-10-22", runs: parsed }, []);
+    expect(report).toMatch(/Code Mode on .* 82% \|/);
+    expect(report).toMatch(/Code Mode off .* 0% \|/);
   });
 
   it("puts solve runs in a solved-by-tier column and a suite section", () => {

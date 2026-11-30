@@ -52,7 +52,7 @@ export const bashTool: NativeTool = {
   name: "bash",
   displayName: "Bash",
   description:
-    "Run a shell command in the working folder and return its output. Use it for builds, tests, git, and other terminal work; prefer the dedicated file tools for reading and editing files. Output streams as it arrives, and on timeout or cancellation the whole process tree is killed. A command the git guardrail blocks is refused before it runs.",
+    "Run builds, tests, Git, and other commands that need a shell in the working folder. For listing, reading, searching or changing project files, use the file tools or the Code Mode tools available to you. Output streams; timeout or cancellation stops the process tree. The Git guardrail can refuse a command before it runs.",
   parameters: {
     type: "object",
     properties: {

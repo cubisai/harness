@@ -27,7 +27,7 @@
     "design:docs": "node scripts/design/design-docs.mjs",
     "design:check": "node scripts/design/design-check.mjs",
     "test": "vitest run",
-    "smoke": "electron . --smoke",
+    "smoke": "node scripts/build/smoke.mjs --local",
     "dist": "bun run build && electron-builder --publish never",
     "release": "node scripts/release/release.mjs",
     "preview:ui": "vite --config vite.preview.config.ts",

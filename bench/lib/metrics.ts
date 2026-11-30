@@ -50,6 +50,8 @@ export interface RunMetrics {
     byName: Record<string, number>;
   };
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number };
+  /** Reported prompt-cache reads and total input for the turns that measured them. Legacy runs omit this. */
+  promptCache?: { read: number; input: number };
   costUsd: number | null;
   durationMs: number;
   /** CubiQ memory tool calls. */
@@ -89,6 +91,13 @@ export function runMetrics(events: BenchEvent[], sentinels: Map<string, string> 
   const ends = top.filter((e): e is Extract<BenchEvent, { kind: "turn-end" }> => e.kind === "turn-end");
   const sum = (f: (e: Extract<BenchEvent, { kind: "turn-end" }>) => number | null | undefined) => ends.reduce((n, e) => n + (f(e) ?? 0), 0);
   const costs = ends.map((e) => e.costUsd);
+  let reportedCacheRead = 0;
+  let reportedCacheInput = 0;
+  for (const { usage } of ends) {
+    if (usage?.provenance !== "reported" || typeof usage.cacheReadTokens !== "number") continue;
+    reportedCacheRead += usage.cacheReadTokens;
+    reportedCacheInput += usage.cacheReadTokens + (usage.cacheWriteTokens ?? 0) + usage.inputTokens;
+  }
 
   const raw = JSON.stringify(events);
   const checks = top.filter((e): e is Extract<BenchEvent, { kind: "check" }> => e.kind === "check" && e.ok !== null);
@@ -122,6 +131,7 @@ export function runMetrics(events: BenchEvent[], sentinels: Map<string, string> 
       cacheWrite: sum((e) => e.usage?.cacheWriteTokens),
       reasoning: sum((e) => e.usage?.reasoningTokens),
     },
+    ...(reportedCacheInput > 0 ? { promptCache: { read: reportedCacheRead, input: reportedCacheInput } } : {}),
     memory: {
       reads: uses.filter((u) => u.name.toLowerCase().endsWith("memory_read")).length,
       writes: uses.filter((u) => u.name.toLowerCase().endsWith("memory_write")).length,

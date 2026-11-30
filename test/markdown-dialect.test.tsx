@@ -114,4 +114,29 @@ describe("turn sources", () => {
     const ends = createSegmenter()(events, false).filter((s: { kind: string }) => s.kind === "turn-end") as { sources: string[] }[];
     expect(ends.map((e) => e.sources)).toEqual([["https://a.dev/x", "https://b.dev/"], []]);
   });
+
+  it("leaves failed fetches and search results pages out of a turn's sources", async () => {
+    const { createSegmenter, isSearchPage } = await import("../src/renderer/src/turns");
+    expect(isSearchPage("https://html.duckduckgo.com/html/?q=phnom+penh")).toBe(true);
+    expect(isSearchPage("https://search.brave.com/search?q=x")).toBe(true);
+    expect(isSearchPage("https://www.bing.com/search?q=x&setlang=en")).toBe(true);
+    expect(isSearchPage("https://www.google.com/search?q=x")).toBe(true);
+    expect(isSearchPage("https://duckduckgo.com/about")).toBe(false);
+    expect(isSearchPage("https://www.numbeo.com/cost-of-living/in/Phnom-Penh?q=1")).toBe(false);
+    let seq = 0;
+    const ev = (event: object) => ({ seq: ++seq, createdAt: seq, event }) as never;
+    const events = [
+      ev({ kind: "user", text: "plan" }),
+      ev({ kind: "tool-use", toolUseId: "1", name: "WebFetch", summary: "", payload: { url: "https://search.brave.com/search?q=bowling" } }),
+      ev({ kind: "tool-result", toolUseId: "1", isError: false, summary: "" }),
+      ev({ kind: "tool-use", toolUseId: "2", name: "WebFetch", summary: "", payload: { url: "https://www.ubi-quest.com/gone/" } }),
+      ev({ kind: "tool-result", toolUseId: "2", isError: true, summary: "Status: 404" }),
+      ev({ kind: "tool-use", toolUseId: "3", name: "WebFetch", summary: "", payload: { url: "https://www.numbeo.com/cost-of-living/in/Phnom-Penh" } }),
+      ev({ kind: "tool-result", toolUseId: "3", isError: false, summary: "" }),
+      ev({ kind: "assistant-text", text: "done" }),
+      ev({ kind: "turn-end", costUsd: null, inputTokens: 0, outputTokens: 0, durationMs: 0 }),
+    ];
+    const ends = createSegmenter()(events, false).filter((s: { kind: string }) => s.kind === "turn-end") as { sources: string[] }[];
+    expect(ends.map((e) => e.sources)).toEqual([["https://www.numbeo.com/cost-of-living/in/Phnom-Penh"]]);
+  });
 });

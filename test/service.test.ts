@@ -699,6 +699,26 @@ describe("Service.send", () => {
     expect(notes[6]).toContain("- index.html [slop] p.kicker: gradient text");
   });
 
+  it("does not automatically fix an unchanged Design page saved just before a review", async () => {
+    const prompts: string[] = [];
+    const { service, store } = setup(async (input) => {
+      prompts.push(input.prompt);
+      input.onEvent({ kind: "turn-end", costUsd: null, inputTokens: 10, outputTokens: 0, durationMs: 5 });
+    });
+    const project = store.addProject(tempDir());
+    const design = service.createThread(project.id, undefined, "design");
+    const root = service.designRoot(design.id)!;
+    mkdirSync(root, { recursive: true });
+    const lint = vi.fn(async (_id: string, _root: string, pages: string[]) => pages.map((rel) => ({
+      rel, result: { findings: [{ rule: "contrast" as const, selector: "p", detail: "1:1 on white" }], skipped: [], scanned: 1 },
+    })));
+    service.setDesignAutoLint(lint);
+    writeFileSync(join(root, "index.html"), "<p>Existing page</p>");
+    await service.send({ threadId: design.id, text: "Check the saved page; do not edit it." });
+    expect(lint).not.toHaveBeenCalled();
+    expect(prompts).toHaveLength(1);
+  });
+
   it("sends one build round after a turn that saved a kit and left no page, and none once a page exists", async () => {
     const prompts: string[] = [];
     const turnEnd = { kind: "turn-end" as const, costUsd: null, inputTokens: 10, outputTokens: 0, durationMs: 5 };

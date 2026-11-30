@@ -3,6 +3,26 @@ import type { SkillsDelivery } from "../../shared/types";
 import type { Catalog } from "./catalog";
 import { bodyOf } from "./catalog";
 import { qualifySkillCalls } from "./plugin";
+import { parseSkillMd } from "./discover";
+
+function skillBlock(name: string, base: string, body: string): string {
+  return [
+    `<skill name="${name}" base="${base}">`,
+    `The user ran /${name}. Follow these instructions. Relative links in them resolve against the base directory above.`,
+    "", body.trimEnd(), "</skill>",
+  ].join("\n");
+}
+
+function withArguments(blocks: string[], text: string): string {
+  const args = text.trim();
+  return [blocks.join("\n\n"), "", args ? `Arguments: ${args}` : "(no arguments)"].join("\n");
+}
+
+/** Example for a staged skill. Its installation folder and agent-specific tool prefixes aren't known yet. */
+export function previewSkillInvocation(name: string, markdown: string): string | null {
+  const skill = parseSkillMd(markdown);
+  return skill.userInvocable ? withArguments([skillBlock(name, `…/skills/${name}`, skill.body)], "") : null;
+}
 
 /**
  * The prompt for a turn. With one or more skills picked from the / menu --
@@ -33,15 +53,8 @@ export function composePrompt(
   const blocks = skills.map(({ name, skill }) => {
     const body = qualifySkillCalls(bodyOf(catalog, name), known, prefix);
     const base = skill.dir ?? join(catalog.root.skillsDir, name);
-    return [
-      `<skill name="${name}" base="${base}">`,
-      `The user ran /${name}. Follow these instructions. Relative links in them resolve against the base directory above.`,
-      "",
-      body.trimEnd(),
-      "</skill>",
-    ].join("\n");
+    return skillBlock(name, base, body);
   });
-  const args = text.trim();
   if (command) blocks.unshift([
     `<skill name="${command.name}">`,
     `The user ran /${command.name}. Follow these saved instructions.`,
@@ -49,5 +62,5 @@ export function composePrompt(
     command.prompt.trimEnd(),
     "</skill>",
   ].join("\n"));
-  return [blocks.join("\n\n"), "", args ? `Arguments: ${args}` : "(no arguments)"].join("\n");
+  return withArguments(blocks, text);
 }

@@ -385,10 +385,10 @@ export function routerTools(
     return { name: s.name, tools: tools ? tools.map((t) => t.name) : null };
   });
   const searchDescription =
-    "Search the MCP tools available in this project and get their input schemas. Call this before call_mcp_tool; pass an exact tool name to fetch that tool." +
+    "Find a connector tool when the task needs data or an action from an enabled MCP server. Search by exact tool name if known, otherwise describe the operation. Use a directly exposed tool if its schema is already available. Discovery returns schemas and server errors without running a connector action." +
     (index.some((s) => s.tools !== null) ? `\n\n${routerIndex(index)}` : "");
   const callDescription =
-    "Call one MCP tool found with search_tools, by server and tool name, with arguments matching its inputSchema." +
+    "Run one connector action using the server, tool name and input schema from search_tools. Use the narrowest operation that answers the request; never retry a denied action through another tool." +
     (enabled.length ? ` Servers: ${enabled.map((s) => s.name).sort(compare).join(", ")}.` : "") +
     " A run_code script gets the tool's structured result as a JSON value when the server returns one, else its text.";
 

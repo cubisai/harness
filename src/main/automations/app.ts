@@ -107,7 +107,10 @@ export function startAutomations(o: { store: Store; service: Service; broadcast:
     sources: o.sources ?? defaultSources(),
     cwdOf: (projectId) => o.store.getProject(projectId).path,
     destination: messageCenterDestination(automations, (p) => o.broadcast({ type: "automation-delivered", automationId: p.automationId, runId: p.runId, threadId: p.threadId, title: p.title })),
-    notify: (run, a) => o.broadcast({ type: "automation-run", notice: noticeOf(run, a) }),
+    notify: (run, a) => {
+      o.broadcast({ type: "automation-run", notice: noticeOf(run, a) });
+      o.broadcast({ type: "automations-changed", projectId: a.projectId });
+    },
     now: () => Date.now(),
     leaseMs: LEASE_MS,
   });

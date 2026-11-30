@@ -78,7 +78,8 @@ import { migrateLegacyData } from "./migrate-data";
 import { startToolServer, type ToolServer } from "./mcp-http";
 import { codeModes, createCodeServer } from "./code-mode";
 import { configureCodeWorker } from "./harness/tools/code";
-import { captureDesign, creatorFilesFromReview, writeDesignSnapshot } from "./design/review";
+import { captureDesign, creatorFilesFromReview, listDesignApprovals, readDesignApproval, writeDesignSnapshot } from "./design/review";
+import { REVIEW_VIEWPORTS } from "../shared/design";
 import { TerminalManager } from "./terminal";
 import { Service } from "./service";
 import { startAutomations } from "./automations/app";
@@ -143,11 +144,11 @@ import { APP_SCHEME, appUrl, serveApp } from "./apps/serve";
 import { AppChecker } from "./apps/check";
 import { electronCheckWindow } from "./apps/check-window";
 import { appDraftsDir, appEditDraftsDir, projectAppsDir } from "./apps/registry";
-import { validateApp, appSize } from "./apps/manifest";
+import { validateApp, appSize, isSmallPlacement } from "./apps/manifest";
 import { SAMPLE_MODES, SAMPLE_VERSION } from "../shared/app-sample";
 import { computeProposalDigest } from "./extensions/manifest";
 import { DraftWatcher } from "./apps/watch";
-import { APP_TEMPLATES, CREATOR_APP_PREVIEW_TOOL, creatorAppTools, listAppDrafts } from "./creator/app-tools";
+import { APP_TEMPLATES, CREATOR_APP_PREVIEW_TOOL, creatorAppTools, listAppDrafts, resumeAppDraft } from "./creator/app-tools";
 import { prepareAppEdit } from "./apps/manage";
 import { providerWarning } from "../shared/provider-rules";
 import { Updater, type UpdaterBackend } from "./updater";
@@ -306,6 +307,8 @@ function createWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true, // the browser pane
+      // Smoke drives real input and paint in a window that is never shown.
+      backgroundThrottling: !smoke,
       // No vibrancy or Mica behind the window: the renderer paints the sidebar opaque.
       additionalArguments: [...(isMac || mica ? [] : ["--opaque-sidebar"]), ...(smoke ? ["--unskilled-smoke"] : [])],
     },
@@ -316,6 +319,7 @@ function createWindow(): BrowserWindow {
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.sandbox = true;
+    if (smoke) webPreferences.backgroundThrottling = false;
     if (params.src && !isAllowedUrl(params.src)) event.preventDefault();
   });
   win.once("ready-to-show", () => {
@@ -401,8 +405,9 @@ async function main(): Promise<void> {
   setImmediate(() => pruneOutputDir(join(userData, "harness-output")));
   const memory = createMemory({ root: join(userData, "memory", "projects"), home: homedir(), codexHome: process.env.CODEX_HOME || undefined });
   const secretBox: SecretBox = {
+    // Smoke uses synthetic credentials; querying safeStorage can open an OS keychain prompt.
     // On Linux, isEncryptionAvailable() is true even with the plain-text fallback backend.
-    available: safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text"),
+    available: !smoke && safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text"),
     encrypt: (s) => safeStorage.encryptString(s).toString("base64"),
     decrypt: (b) => safeStorage.decryptString(Buffer.from(b, "base64")),
   };
@@ -1946,31 +1951,40 @@ async function main(): Promise<void> {
   };
   ipcMain.handle("design:review-sizes", async (e, threadId: string, page: string) => {
     if (!isFromAppWindow(e)) throw new Error("Not allowed from a page.");
-    const root = reviewRoot(threadId), captured = await captureDesign(root, page, false);
+    const captured = await captureDesign(reviewRoot(threadId), page, "sizes");
     const dir = mkdtempSync(join(userData, "size-review-")), key = basename(dir);
     try {
       await writeDesignSnapshot(dir, captured.contents);
       reviewRoots.set(key, dir);
-      const results = [];
-      for (const width of [390, 768, 1440]) {
-        const raw = await shooter.evaluate(designUrl(key, page), width, 900, designLintJs);
-        const result = withoutAllowed(JSON.parse(String(raw)) as LintResult, styleAllows(root));
+      const results = [], allows = styleAllows(dir);
+      for (const { width, height } of Object.values(REVIEW_VIEWPORTS)) {
+        const raw = await shooter.evaluate(designUrl(key, page), width, height, designLintJs);
+        const result = withoutAllowed(JSON.parse(String(raw)) as LintResult, allows);
         results.push({ width, findings: result.findings.filter((f) => AUTO_LINT_RULES.includes(f.rule)) });
       }
-      if ((await captureDesign(reviewRoot(threadId), page, false)).digest !== captured.digest) throw new Error("The design changed. Review sizes again.");
+      if ((await captureDesign(reviewRoot(threadId), page, "sizes")).digest !== captured.digest) throw new Error("The design changed. Review sizes again.");
       return results;
     } finally { reviewRoots.delete(key); rmSync(dir, { recursive: true, force: true }); }
   });
   ipcMain.handle("design:review", async (e, id: string, page: string) => {
     if (!isFromAppWindow(e)) throw new Error("Not allowed from a page.");
-    const { files, digest } = await captureDesign(reviewRoot(id), page, true);
+    const { files, digest } = await captureDesign(reviewRoot(id), page, "build");
     return { files, digest, page };
+  });
+  ipcMain.handle("design:approvals", (e, id: string, page: string) => {
+    assertMainWindow(e);
+    if (!service.designRoot(id)) throw new Error("Not a design thread.");
+    return listDesignApprovals(userData, id, page);
+  });
+  ipcMain.handle("design:validate-approval", async (e, id: string, page: string, path: string) => {
+    assertMainWindow(e);
+    if (!service.designRoot(id)) throw new Error("Not a design thread.");
+    await readDesignApproval(userData, path, id, page);
   });
   ipcMain.handle("design:to-creator", async (e, id: string, dir: string, size: { width: number; height: number }) => {
     assertMainWindow(e);
-    if (typeof dir !== "string" || dirname(dir) !== userData || !/^approved-design-[\w-]+$/.test(basename(dir)) || !resolveInside(userData, `${basename(dir)}/.review.json`)) throw new Error("Not an approved design.");
-    const review = JSON.parse(readFileSync(join(dir, ".review.json"), "utf8"));
-    if (review.threadId !== id || !service.designRoot(id)) throw new Error("This revision belongs to another design.");
+    if (!service.designRoot(id)) throw new Error("Not a design thread.");
+    const review = await readDesignApproval(userData, dir, id);
     const source = store.getThread(id);
     const name = `design-${review.digest.slice(0, 8)}-${randomUUID().slice(0, 8)}`;
     const files = await creatorFilesFromReview(dir, review, name, size);
@@ -1994,14 +2008,19 @@ async function main(): Promise<void> {
   });
   ipcMain.handle("design:approve", async (e, id: string, review: import("../shared/types").DesignReview) => {
     if (!isFromAppWindow(e)) throw new Error("Not allowed from a page.");
-    const captured = await captureDesign(reviewRoot(id), review.page, true);
-    if (captured.digest !== review.digest) {
-      const changed = captured.files.filter((f) => !review.files.some((old) => old.path === f.path && old.sha256 === f.sha256));
-      throw new Error(`Review changed inputs: ${changed.map((f) => f.path).join(", ") || review.page}`);
-    }
+    const confirm = async () => {
+      const current = await captureDesign(reviewRoot(id), review.page, "build");
+      if (current.digest === review.digest) return current;
+      const before = new Map(review.files.map(({ path, sha256 }) => [path, sha256]));
+      const after = new Map(current.files.map(({ path, sha256 }) => [path, sha256]));
+      const changed = [...new Set([...before.keys(), ...after.keys()])].filter((path) => before.get(path) !== after.get(path));
+      throw new Error(`Review changed inputs: ${changed.join(", ") || review.page}`);
+    };
+    const captured = await confirm();
     const dir = mkdtempSync(join(userData, "approved-design-"));
     try {
       await writeDesignSnapshot(dir, captured.contents);
+      await confirm();
       writeFileSync(join(dir, ".review.json"), JSON.stringify({ threadId: id, page: review.page, digest: captured.digest, files: captured.files }), { mode: 0o444, flag: "wx" });
       return dir;
     } catch (err) { rmSync(dir, { recursive: true, force: true }); throw err; }
@@ -2473,10 +2492,14 @@ async function main(): Promise<void> {
         await writeDesignSnapshot(dir, new Map(validated.files.map((f) => [f.path, Buffer.from(f.content)])));
         checkRoots.set(key, { dir, own: m.style === "own" });
         for (const scenario of run === "real" ? ["real"] as const : SAMPLE_MODES) {
+          let realConnector = false;
           const report = await appChecker.check(`d~${proposal.threadId}~${draft.name}`, appUrl(key, m.entry), { scheme, size, screenshot: false, disposableStore: true,
-            allowedGrants: m.grants, ...(scenario === "real" ? {} : { sample: { mode: scenario, grants: m.grants } }) });
+            allowedGrants: m.grants, ...(isSmallPlacement(m.placement) ? { minChars: 1 } : {}),
+            ...(scenario === "real" ? { connectorCall: (draftKey, server, tool, args) => appCalls.call(draftKey, null, server, tool, args, undefined, {
+              review: { manifest: m, onDispatch: () => { realConnector = true; } },
+            }) } : { sample: { mode: scenario, grants: m.grants } }) });
           const evidence: import("../shared/types").AppCheckEvidence = { scenario, placement, ...size, scheme, ok: report.ok,
-            realConnector: scenario === "real" && report.calls.some((c) => c.status === "ok"),
+            realConnector,
             detail: report.errors.map((x) => x.message).concat(report.calls.filter((c) => c.status === "error").map((c) => c.error ?? c.call)).join("; ").slice(0, 500) || (report.timedOut ? "Timed out" : report.empty ? "Empty view" : report.text.slice(0, 120)) };
           store.sql.prepare("INSERT OR REPLACE INTO app_check_evidence VALUES (?, ?, ?)").run(context, scenario, JSON.stringify(evidence));
         }
@@ -2525,6 +2548,12 @@ async function main(): Promise<void> {
     if (!tool) throw new Error("Open a Creator thread first.");
     const result = await tool.run({ name, template });
     if (result.isError) throw new Error(result.text);
+  });
+  ipcMain.handle("creator:resume-draft", (e, id: string, name: string) => {
+    assertMainWindow(e);
+    const app = resumeAppDraft(creatorDraftsDir(id), id, name, (key) => appRegistry.info(key));
+    if (!app.error) draftWatcher.watch(app.key, id, app.path);
+    return app;
   });
   ipcMain.handle("apps:info", (e, key: unknown) => {
     assertMainWindow(e);

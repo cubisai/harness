@@ -1,6 +1,6 @@
 import type { AppInfo } from "./types";
 
-export const SAMPLE_VERSION = 1;
+export const SAMPLE_VERSION = 2;
 export const SAMPLE_MODES = ["data", "empty", "offline"] as const;
 export type SampleMode = (typeof SAMPLE_MODES)[number];
 export const SAMPLE_PRODUCT = "Sample sketchbook";

@@ -28,6 +28,20 @@ export function fetchedUrl(ev: { name: string; payload?: unknown }): string | nu
   return typeof url === "string" && /^https:\/\/[^\s]+$/.test(url) ? url : null;
 }
 
+/** Search engines an agent fetches result pages from: a query, not a source to show or preview. */
+const SEARCH_HOSTS = /(^|\.)(duckduckgo\.com|bing\.com|google\.[a-z.]+|search\.brave\.com|mojeek\.com|search\.yahoo\.com|startpage\.com|ecosia\.org|yandex\.[a-z]+|baidu\.com)$/i;
+
+/** Whether a URL is a search engine's results page (it carries the query). */
+export function isSearchPage(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (!SEARCH_HOSTS.test(url.hostname)) return false;
+    return ["q", "query", "p", "wd", "text"].some((k) => url.searchParams.has(k));
+  } catch {
+    return false;
+  }
+}
+
 /** A tool call or the thinking between calls: what a "Worked for" fold holds. */
 function isWork(e: StoredEvent): boolean {
   const k = e.event.kind;
@@ -98,7 +112,8 @@ function segmentRun(events: StoredEvent[], running: boolean, results: Map<string
     }
     if (ev.kind === "tool-use") {
       const url = fetchedUrl(ev);
-      if (url && !sources.includes(url)) sources.push(url);
+      // A failed fetch (404, 503, a bot wall) or a search results page isn't a source: it can't preview and wasn't read.
+      if (url && !sources.includes(url) && !results.get(ev.toolUseId)?.isError && !isSearchPage(url)) sources.push(url);
     }
     if (isWork(e) || (run.length > 0 && ev.kind === "assistant-text" && moreWork[i])) {
       run.push(e);

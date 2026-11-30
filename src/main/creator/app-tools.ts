@@ -1,7 +1,7 @@
 // The Creator build loop for apps: write the draft with your own file tools, preview it where it will open (it hot
 // reloads), check it off screen, look at a connector's real data first. Installing goes through creator_propose.
 
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { SAMPLE_MODES } from "../../shared/app-sample";
@@ -56,6 +56,23 @@ export const draftKey = (threadId: string, name: string): string => `d~${threadI
 export function listAppDrafts(root: string | null): string[] {
   if (!root || !existsSync(root)) return [];
   return readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && NAME_RE.test(e.name)).map((e) => e.name).sort();
+}
+
+function inspectDraft(dir: string, name: string) {
+  const { files, errors } = readAppFiles(dir);
+  const check = validateApp(name, files);
+  return { files, errors: check.ok ? errors : [...errors, ...check.errors] };
+}
+
+/** Reopen existing files, including incomplete drafts, without creating or seeding anything. */
+export function resumeAppDraft(root: string | null, threadId: string, name: string, appInfo: CreatorAppToolsDeps["appInfo"]): AppInfo {
+  if (!root || typeof name !== "string" || !NAME_RE.test(name)) throw new Error("Invalid app draft.");
+  const dir = join(root, name);
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`No draft named "${name}" in this thread's draft folder.`);
+  const info = appInfo(draftKey(threadId, name));
+  if (!info || info.path !== dir) throw new Error("The draft folder changed. Open it again.");
+  const { errors } = inspectDraft(dir, name);
+  return errors.length ? { ...info, error: errors.join(" ") } : info;
 }
 
 /** Keys, types and lengths of a value, a few levels deep: enough to write an app against, small enough to read. */
@@ -115,8 +132,10 @@ export function creatorAppTools(deps: CreatorAppToolsDeps, threadId: string): Ha
         if (!thread) return error("Thread not found.");
         const dir = draftDir(args.name);
         if (!dir) return error("This thread has no folder for drafts.");
+        const existing = lstatSync(dir, { throwIfNoEntry: false });
+        if (existing && !existing.isDirectory()) return error("The draft must be a folder, not a link or file.");
         let seeded = false;
-        if (!existsSync(dir) || (args.template && readdirSync(dir).length === 0)) {
+        if (!existing || (args.template && readdirSync(dir).length === 0)) {
           if (thread.permissionMode === "plan") return error("Plan mode can't create files. Switch to Ask or Auto-edit first.");
           // A first call without a template makes the empty draft folder and says where to write: a normal step, not a failure.
           if (!args.template) {
@@ -151,24 +170,24 @@ export function creatorAppTools(deps: CreatorAppToolsDeps, threadId: string): Ha
             rmSync(staged, { recursive: true, force: true });
           }
         }
-        const { files, errors: readErrors } = readAppFiles(dir);
-        const check = validateApp(args.name, files);
-        const errors = [...readErrors, ...(check.ok ? [] : check.errors)];
+        const { files, errors } = inspectDraft(dir, args.name);
         const key = draftKey(threadId, args.name);
         const info = deps.appInfo(key);
-        if (info && check.ok) {
+        if (info && !info.error && !errors.length) {
           deps.openPreview(threadId, info);
           deps.watch(key, threadId, dir);
         }
+        const shown = !!info && !info.error && !errors.length;
         return {
           text: JSON.stringify({
             path: dir,
             ...(seeded ? { seeded: args.template } : {}),
             files: files.map((f) => f.path),
-            ...(errors.length ? { errors, shown: false } : { shown: true }),
+            shown,
+            ...(errors.length ? { errors } : {}),
             next: errors.length
               ? "Fix these in the draft folder, then call creator_app_preview again."
-              : `Shown ${SHOWN_AS[info?.placement ?? "modal"]}; it reloads when you save. Run creator_app_check before proposing.`,
+              : shown ? `Shown ${SHOWN_AS[info?.placement ?? "modal"]}; it reloads when you save. Run creator_app_check before proposing.` : "The draft files were saved, but the preview could not be opened.",
           }),
           ...(errors.length ? { isError: true } : {}),
         };

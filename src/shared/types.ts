@@ -1168,6 +1168,11 @@ export interface DesignReview {
   digest: string;
   files: { path: string; sha256: string }[];
 }
+export interface ApprovedDesign {
+  path: string;
+  digest: string;
+  approvedAt: number;
+}
 export interface PrototypeFlow { name: string; pages: string[] }
 export interface SizeReview {
   width: number;
@@ -1420,6 +1425,8 @@ export interface ExtensionSkillSummary {
   description: string;
   files: { path: string; bytes: number }[];
   skillMd: string;
+  /** Example with no arguments; null for skills hidden from the composer. */
+  invocation?: string | null;
 }
 
 export interface ExtensionConnectorSummary {
@@ -1757,6 +1764,8 @@ export interface UnskilledApi {
   listApps(projectId: string | null): Promise<AppInfo[]>;
   listAppDrafts(projectId: string, threadId: string | null): Promise<string[]>;
   openAppDraft(threadId: string, name: string, template?: string): Promise<void>;
+  /** Reopen an existing draft; incomplete drafts include the path and why preview is unavailable. */
+  resumeAppDraft(threadId: string, name: string): Promise<AppInfo>;
   appProposalChecks(id: string, scheme: "light" | "dark", run?: "samples" | "real"): Promise<AppCheckEvidence[]>;
   /** Enabled reviewed plugin commands only. Listing never sends a turn. */
   listPluginCommands(): Promise<import("./plugin-parts").PluginCommandView[]>;
@@ -1818,6 +1827,8 @@ export interface UnskilledApi {
   designReviewSizes(threadId: string, page: string): Promise<SizeReview[]>;
   designReview(threadId: string, page: string): Promise<DesignReview>;
   designApprove(threadId: string, review: DesignReview): Promise<string>;
+  designApprovals(threadId: string, page: string): Promise<ApprovedDesign[]>;
+  designValidateApproval(threadId: string, page: string, path: string): Promise<void>;
   designToCreator(threadId: string, snapshot: string, size: { width: number; height: number }): Promise<{ thread: Thread; app: AppInfo }>;
   designFlows(threadId: string, save?: PrototypeFlow): Promise<PrototypeFlow[]>;
   /** Save a pasted reference image (png/jpg/webp/gif, ≤ 10 MB) into a design thread's `refs/`; its path relative to the thread's folder. */

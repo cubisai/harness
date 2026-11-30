@@ -1,5 +1,11 @@
 import type { Thread } from "./types";
 
+export const REVIEW_VIEWPORTS = {
+  mobile: { width: 390, height: 844 },
+  tablet: { width: 768, height: 1024 },
+  desktop: { width: 1440, height: 900 },
+} as const;
+
 /** A design thread's folder, relative to the thread's working folder: stable, since titles change. */
 export function designDirName(threadId: string): string {
   return `designs/${threadId.slice(0, 8)}`;

@@ -8,7 +8,7 @@ import { AppRegistry, appDraftsDir, decodeAppKey, encodeAppKey, projectAppsDir, 
 import { serveApp } from "../src/main/apps/serve";
 import { DraftWatcher } from "../src/main/apps/watch";
 import { chatsRoot } from "../src/main/chats";
-import { CREATOR_APP_CHECK_TOOL, CREATOR_APP_PREVIEW_TOOL, CREATOR_CONNECTOR_TEST_TOOL, creatorAppTools, shapeOf } from "../src/main/creator/app-tools";
+import { CREATOR_APP_CHECK_TOOL, CREATOR_APP_PREVIEW_TOOL, CREATOR_CONNECTOR_TEST_TOOL, creatorAppTools, listAppDrafts, resumeAppDraft, shapeOf } from "../src/main/creator/app-tools";
 import { CREATOR_PROPOSE_TOOL, creatorTools } from "../src/main/creator/tools";
 import { Store } from "../src/main/db";
 import { ExtensionService } from "../src/main/extensions/install";
@@ -278,6 +278,23 @@ function toolsFor(env: ReturnType<typeof setup>, over: Partial<Parameters<typeof
 }
 
 describe("Creator app tools", () => {
+  it("resumes complete and incomplete drafts without writing, and refuses a stale selection", () => {
+    const env = setup();
+    const dir = join(env.draftsDir, "sales");
+    const info = (key: string) => env.registry.info(key);
+    mkdirSync(dir, { recursive: true });
+    env.store.updateThread(env.thread.id, { permissionMode: "plan" });
+    expect(listAppDrafts(env.draftsDir)).toEqual(["sales"]);
+    expect(resumeAppDraft(env.draftsDir, env.thread.id, "sales", info)).toMatchObject({ path: dir, error: expect.stringContaining("app.json") });
+    expect(readdirNames(dir)).toEqual([]);
+    expect(() => resumeAppDraft(env.draftsDir, env.thread.id, "removed", info)).toThrow('No draft named "removed"');
+    expect(readdirNames(env.draftsDir)).toEqual(["sales"]);
+    writeDraft(dir, "sales", "<h1>Authored draft</h1>");
+    expect(resumeAppDraft(env.draftsDir, env.thread.id, "sales", info)).toMatchObject({ path: dir, title: "Sales" });
+    expect(resumeAppDraft(env.draftsDir, env.thread.id, "sales", info).error).toBeUndefined();
+    expect(readFileSync(join(dir, "index.html"), "utf8")).toBe("<h1>Authored draft</h1>");
+  });
+
   it("seeds a draft from the dashboard template, renames it, opens it and watches it", async () => {
     const env = setup();
     const { byName, opened, watched } = toolsFor(env);
@@ -435,6 +452,23 @@ describe("app check", () => {
     let t = 0;
     return { now: () => t, sleep: async (ms: number) => void (t += ms) };
   };
+
+  it("fails an offline sample that had rows before Retry but made no recovery call after it", async () => {
+    const tool = { server: "shop", tool: "sales_summary" };
+    const text = "Sales Sample sketchbook";
+    const { win } = fakeWindow({ calls: [tool, tool], text });
+    const probe = win.evaluateApp;
+    win.evaluateApp = async (script) => script.includes("retry.click()") ? true : probe(script);
+    const call = vi.fn();
+    const checker = new AppChecker({ createWindow: () => win, call, storeGet: () => null, storeSet: () => ({ ok: true, result: null }), ...clock() });
+    const report = await checker.check("d~t~sales", "cubiq-app://a/d~t~sales/index.html", {
+      scheme: "light", screenshot: false, sample: { mode: "offline", grants: [{ server: "shop", tools: ["sales_summary"] }] },
+    });
+    expect(report.calls.map((c) => c.status)).toEqual(["expected-error", "ok"]);
+    expect(report.errors).toContainEqual({ level: "error", message: "The sample did not recover after Retry." });
+    expect(report.ok).toBe(false);
+    expect(call).not.toHaveBeenCalled();
+  });
 
   it("runs read calls, never runs writes, collects errors and destroys its window", async () => {
     const { win, replies, evaluated } = fakeWindow({

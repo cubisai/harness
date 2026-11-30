@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { argsFor } from "../src/main/agents/acp/driver";
 import { exportTurnUsage } from "../src/main/agents/acp/opencode-usage";
 import { majorOf } from "../src/main/agents/binaries";
@@ -215,7 +215,7 @@ describe("OpenCode v2 guard plugin", () => {
         calledUrl = u;
         calledAuth = init.headers.Authorization ?? "";
         calledBody = JSON.parse(init.body);
-        return { ok: true, json: async () => ({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "SANDBOX_OK" }] } }) };
+        return Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "SANDBOX_OK" }] } });
       }) as never;
 
       const out = await runCode.execute({ code: "return 42;" }, {});
@@ -223,6 +223,23 @@ describe("OpenCode v2 guard plugin", () => {
       expect(calledUrl).toBe("http://cubiq.test/mcp?c=t1");
       expect(calledAuth).toBe("Bearer secret");
       expect(calledBody).toMatchObject({ method: "tools/call", params: { name: "run_code", arguments: { code: "return 42;" } } });
+
+      const events = [
+        'event: message\r\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}\r\n\r\n',
+        'event: message\r\ndata: {"jsonrpc":"2.0","id":1,"result":\r\ndata: {"content":[{"type":"text","text":"STREAM_OK"}]}}\r\n\r\n',
+      ].join("");
+      const cancel = vi.fn();
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(events.slice(0, 85)));
+          controller.enqueue(encoder.encode(events.slice(85)));
+        },
+        cancel,
+      });
+      globalThis.fetch = async () => new Response(stream, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
+      await expect(runCode.execute({ code: "return 42;" }, {})).resolves.toEqual({ output: "STREAM_OK" });
+      expect(cancel).toHaveBeenCalledOnce();
     } finally {
       globalThis.fetch = realFetch;
       if (prevMode === undefined) delete process.env.CUBIQ_CODE_MODE;

@@ -290,6 +290,11 @@ export function ProposalCardView({ proposal, busy, actionError, previewOpen, onT
                 {previewOpen && (
                   <div className="proposal-preview msg-assistant">
                     <Markdown text={previewMarkdown(draft.skillMd)} />
+                    {draft.invocation && <details>
+                      <summary>Example prompt for ${draft.name}</summary>
+                      <pre>{draft.invocation}</pre>
+                    </details>}
+                    {draft.invocation === null && <p>This skill is hidden from the composer’s $ menu.</p>}
                   </div>
                 )}
               </div>
@@ -490,7 +495,7 @@ function ProposalChecks({ id }: { id: string }) {
   const rows = evidence.filter((r) => r.scheme === scheme);
   return <section aria-label="App checks"><div className="proposal-grants-label">App checks</div>
     <div className="segmented compact">{(["light", "dark"] as const).map((s) => <button type="button" key={s} aria-pressed={scheme === s} onClick={() => setScheme(s)}>{s}</button>)}</div>
-    {busy ? <p role="status">Checking…</p> : error ? <p role="alert">{error}</p> : !rows.length ? <p>Not checked</p> : <ul>{rows.map((r) => <li key={r.scenario}>{r.scenario}: {r.ok ? "Passed" : "Failed"} · {r.placement}, {r.width} × {r.height} · {r.realConnector ? "Used a real connector" : r.detail}</li>)}</ul>}
+    {busy ? <p role="status">Checking…</p> : error ? <p role="alert">{error}</p> : !rows.length ? <p>Not checked</p> : <ul>{rows.map((r) => <li key={r.scenario}>{r.scenario}: {r.ok ? "Passed" : "Failed"} · {r.placement}, {r.width} × {r.height}{r.scenario === "real" && ` · ${r.realConnector ? (r.ok ? "Used a real connector" : "Attempted a real connector") : "No real connector called"}`}{r.detail && ` · ${r.detail}`}</li>)}</ul>}
     <button type="button" className="button ghost" disabled={busy} onClick={() => void check("samples")}>Check sample data</button>
     <button type="button" className="button ghost" disabled={busy} onClick={() => void check("real")}>Real read-only connector check</button>
   </section>;

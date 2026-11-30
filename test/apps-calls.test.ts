@@ -57,6 +57,18 @@ describe("app registry", () => {
 });
 
 describe("app calls", () => {
+  it("checks frozen draft grants when the live draft is unavailable and never dispatches a write", async () => {
+    const { registry, sent, calls } = setup();
+    const manifest = registry.manifest("g~sales")!;
+    const onDispatch = vi.fn();
+    const options = { review: { manifest, onDispatch } };
+    expect(registry.manifest("d~t1~sales")).toBeNull();
+    expect(await calls.call("d~t1~sales", null, "posara", "list_orders", {}, undefined, options)).toMatchObject({ ok: true });
+    expect(await calls.call("d~t1~sales", null, "posara", "refund", {}, undefined, options)).toMatchObject({ blocked: "read-only" });
+    expect(sent.map((c) => c.tool)).toEqual(["list_orders"]);
+    expect(onDispatch).toHaveBeenCalledTimes(1);
+  });
+
   it("forced Ask cannot use a cached read and requires one approval for each exact invocation", async () => {
     let forced = false;
     const { calls, sent } = setup({ cacheSec: 30 }, { decision: () => forced ? "ask" : null, revision: () => "policy" });

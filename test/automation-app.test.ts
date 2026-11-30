@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { sourcesForTemplate, startAutomations } from "../src/main/automations/app";
 import { Store } from "../src/main/db";
+import type { AutomationInput } from "../src/shared/automations";
+import type { LiveUpdate } from "../src/shared/types";
 import { join } from "node:path";
 import { closeAfter, tempDir } from "./helpers";
 
@@ -67,5 +69,29 @@ it("owner-disabled editor/run endpoints refuse work, and independent removal can
     expect(app.save(project.id, input, a.id).owner?.enabled).toBe(true);
     expect(() => app.save("another-project", input, a.id)).toThrow("does not belong");
     expect(app.runs(a.id)).toEqual([]);
+  } finally { app.dispose(); }
+});
+
+it("refreshes the Library when a settings edit cancels a queued claim", async () => {
+  const store = new Store(join(tempDir(), "app.db"));
+  closeAfter(() => store.close());
+  const project = store.addProject(tempDir());
+  const updates: LiveUpdate[] = [];
+  const service = { createThread: vi.fn(), pendingState: () => ({ running: [] }) };
+  const app = startAutomations({ store, service: service as never, broadcast: (update) => updates.push(update) });
+  try {
+    const input: AutomationInput = { name: "Brief", template: "custom", prompt: "Original prompt", schedule: { kind: "interval", everyMinutes: 1 }, missed: "skip", enabled: false, agent: null, model: null, budgetUsd: null, permissions: "ask" };
+    const a = app.save(project.id, input);
+    const queued = app.runner.runNow(a.id)!;
+    expect(app.overview(project.id).automations[0]?.lastRun?.status).toBe("queued");
+    app.save(project.id, { ...input, prompt: "New prompt", budgetUsd: 1, permissions: "unattended" }, a.id);
+    await app.runner.drain();
+    const lastRun = app.overview(project.id).automations[0]?.lastRun;
+    expect(lastRun).toMatchObject({ runId: queued.id, status: "cancelled", error: "Automation settings changed after this run was queued." });
+    expect(updates).toEqual([
+      { type: "automation-run", notice: lastRun },
+      { type: "automations-changed", projectId: project.id },
+    ]);
+    expect(service.createThread).not.toHaveBeenCalled();
   } finally { app.dispose(); }
 });

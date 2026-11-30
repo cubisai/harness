@@ -2,6 +2,7 @@ import type { MissedPolicy, Schedule } from "./automations";
 
 const MINUTE_MS = 60_000;
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+export const INTERVAL_MINUTES = { min: 1, max: 10080 } as const;
 
 /** Formatters are cached per zone: building one is not free and we call this a lot. */
 const FORMATTERS = new Map<string, Intl.DateTimeFormat>();
@@ -71,8 +72,8 @@ export function zonedToUtc(year: number, month: number, day: number, hour: numbe
 /** Null when the schedule is well-formed, else the reason it is not. */
 export function validSchedule(s: Schedule): string | null {
   if (s.kind === "interval") {
-    if (!Number.isInteger(s.everyMinutes) || s.everyMinutes < 1 || s.everyMinutes > 10080) {
-      return "everyMinutes must be an integer between 1 and 10080";
+    if (!Number.isInteger(s.everyMinutes) || s.everyMinutes < INTERVAL_MINUTES.min || s.everyMinutes > INTERVAL_MINUTES.max) {
+      return `everyMinutes must be an integer between ${INTERVAL_MINUTES.min} and ${INTERVAL_MINUTES.max}`;
     }
     return null;
   }

@@ -62,7 +62,7 @@ import { clearReference, isPinned, materializeReference, pinnedNote, pinnedSyste
 import type { ReferenceSource } from "./design/references";
 import type { DesignReferenceCard } from "../shared/design-mutation";
 import { DESIGN_DIRECTION_TOOL } from "./design/tools";
-import { AUTO_LINT_WAIT_MS, autoFixPrompt, autoLintNote, changedPages, type PageLint } from "./design/autolint";
+import { AUTO_LINT_WAIT_MS, autoFixPrompt, autoLintNote, changedPages, designPageMtimes, type PageLint } from "./design/autolint";
 import { parseTokens, setToken } from "./design/tokens";
 import { skillsOf } from "../shared/skill-list";
 import { pluginCommandArguments } from "../shared/plugin-parts";
@@ -1069,7 +1069,7 @@ export class Service {
     // Set when a failed check schedules the next automatic fix; fired after this send's finally.
     let followUp: SendRequest | null = null;
     // Set once the agent starts: the pages written since are linted after the turn, however it ends (a stopped turn too).
-    let lintSince: number | null = null;
+    let lintStart: { since: number; pages: ReadonlyMap<string, number> } | null = null;
     // The design thread's managed `system/` folder, guarded for this turn so the agent's shell writes there are undone.
     let guardDir: string | null = null;
     // Set when the agent reports the turn's end; only such a turn may get the design-lint fix round.
@@ -1160,12 +1160,12 @@ export class Service {
       // while `beforeDeliverables` keeps out deliverables already on disk right before the turn started.
       const turnStartedAt = Date.now() - 2000;
       const beforeDeliverables = this.artifacts ? snapshotDeliverables(cwd, this.otherDesignDirs(thread.projectId, thread.id)) : undefined;
-      if (!compact) lintSince = turnStartedAt;
       if (thread.kind === "design" && !compact) {
         const root = this.designRoot(thread.id);
         if (root) {
           guardDir = join(root, "system");
           this.systemGuard.begin(guardDir);
+          if (this.designAutoLint) lintStart = { since: turnStartedAt, pages: designPageMtimes(root) };
         }
       }
       // Preparation above can await I/O. Recheck revocable plugin selections at actual dispatch.
@@ -1533,7 +1533,7 @@ export class Service {
           this.systemNotes.set(thread.id, `\n\n(CubiQ: \`system/\` is managed by CubiQ, so your changes to ${list} were undone. Put page styles in the page or its own CSS file, using the tokens; ask the user to change the theme in the style picker.)`);
         }
       }
-      const lintRun = lintSince !== null ? this.queueAutoLint(thread.id, lintSince) : null;
+      const lintRun = lintStart ? this.queueAutoLint(thread.id, lintStart) : null;
       // A design turn that ends with new contrast or target findings gets one fix round now (the thread stays running while it's linted).
       const fix = lintRun && turnEnded && !followUp && !req.designFixRound && !controller.signal.aborted ? await this.designFixNote(lintRun, controller.signal) : null;
       // An async answer that missed the turn goes out as the next message (unless a check fix round is next).
@@ -1872,14 +1872,14 @@ export class Service {
   }
 
   /** Lint the pages a design turn wrote, in the background; the next turn's prompt carries what's new; returns the run, or null when nothing was queued. */
-  private queueAutoLint(threadId: string, since: number): Promise<{ text: string; said: Set<string>; fix: boolean }> | null {
+  private queueAutoLint(threadId: string, start: { since: number; pages: ReadonlyMap<string, number> }): Promise<{ text: string; said: Set<string>; fix: boolean }> | null {
     const lint = this.designAutoLint;
     const root = this.designRoot(threadId);
     const dir = designOf(this.store.getThread(threadId));
     if (!lint || !root || !dir) return null;
-    // The turn's start has slack for coarse clocks; a page the last run already took, unchanged, isn't this turn's.
+    // The start has slack for coarse clocks; unchanged pages saved before the turn are still excluded.
     const linted = this.lintedPages.get(threadId) ?? new Map<string, number>();
-    const pages = changedPages(root, since, linted);
+    const pages = changedPages(root, start.since, linted, undefined, start.pages);
     if (!pages.length) return null;
     for (const { rel, mtime } of pages) linted.set(rel, mtime);
     this.lintedPages.set(threadId, linted);
