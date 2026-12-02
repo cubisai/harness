@@ -152,9 +152,35 @@ describe("MacSwapBackend", () => {
   it("works under Updater: the status carries the version and plain-text notes", async () => {
     const { deps } = fakeDeps();
     const seen: unknown[] = [];
-    const u = new Updater(new MacSwapBackend(deps), "0.1.0", () => true, (s) => seen.push(s));
-    await u.check();
-    expect(seen).toEqual([{ current: "0.1.0", ready: "0.2.0", notes: "- New thing", supported: true }]);
+    const u = new Updater(new MacSwapBackend(deps), "0.1.0", () => false, (s) => seen.push(s));
+    await u.checkNow();
+    expect(seen.map((s) => (s as { phase: string }).phase)).toEqual(["checking", "downloading", "ready"]);
+    expect(seen.at(-1)).toMatchObject({ current: "0.1.0", ready: "0.2.0", notes: "- New thing", supported: true, available: "0.2.0", progress: 100 });
+  });
+
+  it("reports checking, the version it found, download progress and up to date", async () => {
+    const events: [string, unknown][] = [];
+    const listen = (b: MacSwapBackend) => {
+      for (const e of ["checking-for-update", "update-available", "update-not-available", "download-progress", "update-downloaded"] as const) {
+        b.on(e, (arg: never) => void events.push([e, arg]));
+      }
+      return b;
+    };
+    const { deps } = fakeDeps({
+      download: async (_url, _dest, onProgress) => {
+        onProgress?.(50, 200);
+        onProgress?.(200, 200);
+      },
+    });
+    await listen(new MacSwapBackend(deps)).checkForUpdates();
+    expect(events.map(([e]) => e)).toEqual(["checking-for-update", "update-available", "download-progress", "download-progress", "update-downloaded"]);
+    expect(events[1]![1]).toEqual({ version: "0.2.0" });
+    expect(events[2]![1]).toEqual({ transferred: 50, total: 200, percent: 25 });
+
+    events.length = 0;
+    const none = fakeDeps({ check: async () => ({ ...found(), isUpdateAvailable: false }) });
+    await listen(new MacSwapBackend(none.deps)).checkForUpdates();
+    expect(events.map(([e]) => e)).toEqual(["checking-for-update", "update-not-available"]);
   });
 });
 

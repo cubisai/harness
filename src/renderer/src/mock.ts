@@ -817,10 +817,16 @@ export function installMock(): void {
     },
     updateStatus: async () => ({
       current: "0.1.0",
-      ready: scene === "update" ? "0.2.0" : null,
+      ready: scene === "update" || scene === "update-restart" ? "0.2.0" : null,
+      restartAt: scene === "update-restart" ? Date.now() + 10_000 : null,
       notes: scene === "update" ? "Added\n- Release notes in About and the update card\nFixed\n- macOS builds without a Developer ID update themselves" : null,
       supported: true,
+      phase: scene === "update" || scene === "update-restart" ? "ready" : scene === "update-downloading" ? "downloading" : "idle",
+      available: scene === "update-downloading" ? "0.2.0" : null,
+      progress: scene === "update-downloading" ? 42 : null,
     }),
+    checkForAppUpdate: async () => ({ current: "0.1.0", ready: null, notes: null, supported: true, phase: "latest", checkedAt: Date.now() }),
+    postponeUpdateRestart: async () => ({ current: "0.1.0", ready: "0.2.0", notes: null, supported: true, phase: "ready", restartAt: null }),
     aboutInfo: async () => ({
       name: "CubiQ",
       version: "0.1.2",

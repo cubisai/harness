@@ -2529,6 +2529,14 @@ button.qc-option.other { cursor: pointer; }
 .update-ready strong { font-weight: 600; }
 .update-ready .version { color: var(--text-secondary); font-size: 11px; }
 .update-ready .link-button { min-height: 0; font-size: inherit; }
+.update-bar { display: block; width: 100%; height: 3px; margin-top: 4px; border-radius: 2px; background: var(--hairline-strong); overflow: hidden; }
+.update-bar i { display: block; height: 100%; background: var(--text); border-radius: inherit; transition: width 120ms cubic-bezier(.2,.8,.2,1); }
+@media (prefers-reduced-motion: reduce) { .update-bar i { transition: none; } }
+.update-ready .button { flex-shrink: 0; }
+.update-ready > span:only-child { flex: 1; }
+.update-ready.stacked { flex-wrap: wrap; row-gap: 6px; }
+.update-ready.stacked > span { flex: 1 1 100%; }
+.update-ready.stacked .button:first-of-type { margin-left: auto; }
 .sidebar-foot .button.block { flex: 1; }
 
 .limit-meter {
