@@ -160,7 +160,12 @@ export function PaneRail() {
   const selectedProjectId = useStore((s) => s.selectedProjectId);
   const newThread = useStore((s) => s.newThread);
   const addProject = useStore((s) => s.addProject);
-  const readyVersion = useStore((s) => s.appUpdate?.ready);
+  const appUpdate = useStore((s) => s.appUpdate);
+  const readyVersion = appUpdate?.ready;
+  const downloading = appUpdate?.phase === "downloading" && !readyVersion;
+  const available = appUpdate?.available;
+  const progress = appUpdate?.progress;
+  const restartAt = appUpdate?.restartAt ?? null;
 
   return (
     <nav className="pane-rail" id="sidebar" aria-label="Sidebar">
@@ -168,8 +173,25 @@ export function PaneRail() {
       <div className="rail-top drag" />
       <ModeToggle />
       <div className="rail-foot">
+        {downloading && (
+          <button
+            className="icon-button"
+            title={`Downloading update ${available}${progress != null ? ` · ${progress}%` : ""}`}
+            aria-disabled="true"
+          >
+            <IconRefresh />
+          </button>
+        )}
         {readyVersion && (
-          <button className="icon-button active" title={`Update ready: restart to install version ${readyVersion}`} onClick={() => void useStore.getState().restartToUpdate()}>
+          <button
+            className="icon-button active"
+            title={
+              restartAt !== null
+                ? `Restarting to install version ${readyVersion} soon. Click to restart now.`
+                : `Update ready: restart to install version ${readyVersion}`
+            }
+            onClick={() => void useStore.getState().restartToUpdate()}
+          >
             <IconRefresh />
           </button>
         )}

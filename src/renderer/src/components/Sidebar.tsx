@@ -227,6 +227,74 @@ function useNow(active: boolean): number {
   return active ? now : Date.now();
 }
 
+/** The sidebar's update card: a download's progress, a restart countdown, or the ready update. */
+function UpdateCard() {
+  const appUpdate = useStore((s) => s.appUpdate);
+  const restartAt = appUpdate?.restartAt ?? null;
+  const ready = appUpdate?.ready;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (restartAt === null) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [restartAt]);
+
+  if (!ready && appUpdate?.phase === "downloading") {
+    return (
+      <div className="update-ready" role="status">
+        <span>
+          <strong>Downloading update</strong>
+          <span className="version">
+            Version {appUpdate.available}
+            {appUpdate.progress != null ? ` · ${appUpdate.progress}%` : ""}
+          </span>
+          <span className="update-bar" aria-hidden="true">
+            <i style={{ width: `${appUpdate.progress ?? 0}%` }} />
+          </span>
+        </span>
+      </div>
+    );
+  }
+
+  if (!ready) return null;
+
+  if (restartAt !== null) {
+    const seconds = Math.max(0, Math.ceil((restartAt - now) / 1000));
+    return (
+      <div className="update-ready stacked" role="status">
+        <span>
+          <strong>Restarting to update in {seconds} s</strong>
+          <span className="version">Version {ready}</span>
+        </span>
+        <button className="button" onClick={() => void useStore.getState().postponeUpdateRestart()}>
+          Later
+        </button>
+        <button className="button primary" onClick={() => void useStore.getState().restartToUpdate()}>
+          Restart
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="update-ready">
+      <span>
+        <strong>Update ready</strong>
+        <span className="version">
+          Version {ready} ·{" "}
+          <button className="link-button" onClick={() => useStore.getState().setAboutOpen(true)}>
+            What's new
+          </button>
+        </span>
+      </span>
+      <button className="button primary" onClick={() => void useStore.getState().restartToUpdate()}>
+        Restart
+      </button>
+    </div>
+  );
+}
+
 export function Sidebar() {
   const projects = useStore((s) => s.projects);
   const threads = useStore((s) => s.threads);
@@ -242,7 +310,6 @@ export function Sidebar() {
     void useStore.getState().loadApps();
   }, [selectedProjectId]);
   const selectedThreadId = useStore((s) => s.selectedThreadId);
-  const readyVersion = useStore((s) => s.appUpdate?.ready);
   const agents = useStore((s) => s.agents);
   const branches = useStore((s) => s.projectBranches);
   const grouped = useStore((s) => s.settings?.sidebarGroupByProject ?? true);
@@ -451,22 +518,7 @@ export function Sidebar() {
         )}
       </div>
 
-      {readyVersion && (
-        <div className="update-ready">
-          <span>
-            <strong>Update ready</strong>
-            <span className="version">
-              Version {readyVersion} ·{" "}
-              <button className="link-button" onClick={() => useStore.getState().setAboutOpen(true)}>
-                What's new
-              </button>
-            </span>
-          </span>
-          <button className="button primary" onClick={() => void useStore.getState().restartToUpdate()}>
-            Restart
-          </button>
-        </div>
-      )}
+      <UpdateCard />
 
       <div className="sidebar-foot">
         <button className="button ghost block" onClick={() => void addProject()}>

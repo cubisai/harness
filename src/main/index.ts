@@ -1,5 +1,5 @@
-import { accessSync, constants as fsConstants, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { Readable } from "node:stream";
+import { accessSync, appendFileSync, constants as fsConstants, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir, release, tmpdir, type as osType } from "node:os";
@@ -231,10 +231,19 @@ async function updaterBackend(): Promise<UpdaterBackend | null> {
       localFeed
         ? new URL(file, localFeed).toString()
         : `https://github.com/cubisai/harness/releases/download/${info.tag ?? `cubiq-v${info.version}`}/${file}`,
-    download: async (url, dest) => {
+    download: async (url, dest, onProgress) => {
       const res = await net.fetch(url);
       if (!res.ok || !res.body) throw new Error(`update download failed: HTTP ${res.status}`);
-      await pipeline(Readable.fromWeb(res.body as import("node:stream/web").ReadableStream), createWriteStream(dest));
+      const total = Number(res.headers.get("content-length")) || 0;
+      let transferred = 0;
+      const progress = new Transform({
+        transform(chunk, _enc, cb) {
+          transferred += chunk.length;
+          onProgress?.(transferred, total);
+          cb(null, chunk);
+        },
+      });
+      await pipeline(Readable.fromWeb(res.body as import("node:stream/web").ReadableStream), progress, createWriteStream(dest));
     },
     sha512: (path) =>
       new Promise((done, fail) => {
@@ -2710,12 +2719,24 @@ async function main(): Promise<void> {
       }
     }
   }
+  const updateLog = join(app.getPath("userData"), "logs", "update.log");
+  const logUpdate = (message: string) => {
+    console.warn(message);
+    try {
+      mkdirSync(dirname(updateLog), { recursive: true });
+      if (existsSync(updateLog) && statSync(updateLog).size > 256 * 1024) renameSync(updateLog, `${updateLog}.1`);
+      appendFileSync(updateLog, `${new Date().toISOString()} ${message}\n`);
+    } catch {
+      // Logging must never break an update.
+    }
+  };
   const updater = new Updater(
     await updaterBackend(),
     app.getVersion(),
     () => settings.get().autoUpdate,
     (status) => broadcast({ type: "app-update", status }),
-    (message) => console.warn(message),
+    logUpdate,
+    () => service.anyBusy(),
   );
   updater.start();
 
@@ -2898,6 +2919,8 @@ async function main(): Promise<void> {
   });
   ipcMain.handle("limits:list", () => limits.all());
   ipcMain.handle("app:install-update", () => updater.install());
+  ipcMain.handle("app:check-update", () => updater.checkNow());
+  ipcMain.handle("app:postpone-update", () => updater.postpone());
 
   // The Chats project shows under its own name; its folder is the app's, so a missing one is made again.
   const projectView = (p: Project): Project => {

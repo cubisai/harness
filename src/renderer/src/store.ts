@@ -121,6 +121,8 @@ interface State {
   closeDoctor(): void;
   appUpdate: AppUpdateStatus | null;
   restartToUpdate(): Promise<void>;
+  checkForAppUpdate(): Promise<void>;
+  postponeUpdateRestart(): Promise<void>;
   /** Plan rate limits by agent id, as the agents last reported them. */
   limits: Record<string, AgentLimits>;
   paletteOpen: boolean;
@@ -666,6 +668,22 @@ export const useStore = create<State>((set, get) => ({
       await api().installUpdate();
     } catch (err) {
       get().showNotice(`Couldn't restart to update: ${ipcErrorText(err)}. Try Restart again.`);
+    }
+  },
+  async checkForAppUpdate() {
+    try {
+      const status = await api().checkForAppUpdate();
+      set({ appUpdate: status });
+    } catch (err) {
+      get().showNotice(`Couldn't check for updates: ${ipcErrorText(err)}`);
+    }
+  },
+  async postponeUpdateRestart() {
+    try {
+      const status = await api().postponeUpdateRestart();
+      set({ appUpdate: status });
+    } catch (err) {
+      get().showNotice(`Couldn't postpone the restart: ${ipcErrorText(err)}`);
     }
   },
   limits: {},

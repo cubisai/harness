@@ -865,6 +865,11 @@ export class Service {
     return this.running.has(threadId);
   }
 
+  /** Whether any agent turn is running or waiting for its slot: the app shouldn't restart under it. */
+  anyBusy(): boolean {
+    return this.running.size > 0 || this.waiting.length > 0;
+  }
+
   /**
    * turn:send's error path: clear the window's running mark for a send that failed, unless the
    * thread really is running or queued. A refused duplicate send must not hide a live turn, its

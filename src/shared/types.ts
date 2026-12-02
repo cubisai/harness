@@ -459,6 +459,18 @@ export interface AppUpdateStatus {
   supported: boolean;
   /** Only in the first status after an update: the version that ran before. */
   updatedFrom?: string | null;
+  /** What the updater is doing now; absent means "idle". */
+  phase?: "idle" | "checking" | "downloading" | "ready" | "latest" | "error";
+  /** The version being downloaded while phase is "downloading". */
+  available?: string | null;
+  /** Download progress 0-100, null when the size is unknown. */
+  progress?: number | null;
+  /** When the last check finished, ms since epoch. */
+  checkedAt?: number | null;
+  /** The last check or download failure, plain text. */
+  error?: string | null;
+  /** When set, CubiQ restarts to install the ready update at this time (ms since epoch). */
+  restartAt?: number | null;
 }
 
 /** Settings as the renderer sees them: API keys only as set / not set. */
@@ -1682,6 +1694,10 @@ export interface UnskilledApi {
   /** Show the app's data folder (agents.json, the database) in the file manager. */
   openDataFolder(): Promise<void>;
   updateStatus(): Promise<AppUpdateStatus>;
+  /** Check for an app update now, even when Auto-update is Off. Resolves with the status after the check. */
+  checkForAppUpdate(): Promise<AppUpdateStatus>;
+  /** Cancel the automatic restart countdown; the ready update installs when CubiQ quits. */
+  postponeUpdateRestart(): Promise<AppUpdateStatus>;
   /** Version, runtime versions and the git build stamp for the About sheet. */
   aboutInfo(): Promise<AboutInfo>;
   /** The harness-side context a thread (or, with no thread, a new one in the project) starts with. */

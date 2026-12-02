@@ -180,6 +180,20 @@ export function SettingsGroupContent({ group, settings }: { group: SettingsGroup
   const openLibrary = (tab: LibraryTab) => useStore.setState({ settingsOpen: false, libraryTab: tab });
 
   const zoom = settings.zoom ?? 1;
+  const statusText =
+    appUpdate?.supported === false
+      ? "This build doesn't update itself"
+      : appUpdate?.phase === "checking"
+        ? "Checking for updates…"
+        : appUpdate?.phase === "downloading"
+          ? `Downloading ${appUpdate.available}${appUpdate.progress != null ? ` · ${appUpdate.progress}%` : "…"}`
+          : appUpdate?.ready
+            ? `${appUpdate.ready} is ready${appUpdate.restartAt ? ", restarting soon" : ", and installs when you quit"}`
+            : appUpdate?.phase === "latest"
+              ? `Up to date${appUpdate.checkedAt ? ` · checked ${new Date(appUpdate.checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}`
+              : appUpdate?.phase === "error"
+                ? `Couldn't check for updates: ${appUpdate.error ?? "unknown error"}`
+                : "Not checked yet";
   switch (group) {
     case "appearance":
       return (
@@ -537,10 +551,20 @@ export function SettingsGroupContent({ group, settings }: { group: SettingsGroup
           <h3>Updates</h3>
           <div className="row">
             <span className="label">Version</span>
-            <span className="value">
-              {appUpdate ? `CubiQ ${appUpdate.current}` : "CubiQ"}
-              {appUpdate?.ready && ` · ${appUpdate.ready} is ready, and installs when you quit`}
-            </span>
+            <span className="value">{appUpdate ? `CubiQ ${appUpdate.current}` : "CubiQ"}</span>
+          </div>
+          <div className="row" style={{ flexWrap: "wrap" }}>
+            <span className="label">Status</span>
+            <span className="value">{statusText}</span>
+            {appUpdate?.supported && (
+              <button
+                className="button"
+                disabled={appUpdate.phase === "checking" || appUpdate.phase === "downloading" || Boolean(appUpdate.ready)}
+                onClick={() => void useStore.getState().checkForAppUpdate()}
+              >
+                Check now
+              </button>
+            )}
           </div>
           <div className="row">
             <span className="label">Auto-update</span>
@@ -564,7 +588,11 @@ export function SettingsGroupContent({ group, settings }: { group: SettingsGroup
               About CubiQ…
             </button>
           </div>
-          {appUpdate && !appUpdate.supported && <p className="note">This build doesn't update itself. Installed releases do.</p>}
+          {appUpdate?.supported ? (
+            <p className="note">CubiQ checks at launch and every 4 hours, downloads in the background and restarts when no agent is working. Later waits until you quit.</p>
+          ) : (
+            appUpdate && <p className="note">This build doesn't update itself. Installed releases do.</p>
+          )}
         </section>
       );
   }

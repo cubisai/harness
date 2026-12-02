@@ -28,7 +28,7 @@ export interface SwapDeps {
   check(): Promise<FoundUpdate | null>;
   /** The full URL of one release file. */
   fileUrl(info: FoundUpdate["updateInfo"], file: string): string;
-  download(url: string, dest: string): Promise<void>;
+  download(url: string, dest: string, onProgress?: (transferred: number, total: number) => void): Promise<void>;
   /** base64 sha512 of a file, the form electron-builder writes into latest-mac.yml. */
   sha512(path: string): Promise<string>;
   /** Runs a command (no shell); rejects on a non-zero exit. */
@@ -76,6 +76,7 @@ exit 0
 `;
 
 type Listener = (arg: never) => void;
+type BackendEvent = "checking-for-update" | "update-available" | "update-not-available" | "download-progress" | "update-downloaded" | "error";
 
 /** A ChildProcess handle alone doesn't mean the OS accepted the launch. */
 export function spawnSwapHelper(cmd: string, args: string[]): Promise<void> {
@@ -93,7 +94,14 @@ export class MacSwapBackend implements UpdaterBackend {
   autoDownload = true;
   autoInstallOnAppQuit = true;
   logger: unknown = null;
-  private listeners: { "update-downloaded": Listener[]; error: Listener[] } = { "update-downloaded": [], error: [] };
+  private listeners: Record<BackendEvent, Listener[]> = {
+    "checking-for-update": [],
+    "update-available": [],
+    "update-not-available": [],
+    "download-progress": [],
+    "update-downloaded": [],
+    error: [],
+  };
   /** The unpacked bundle waiting to replace the running one. */
   private staged: string | null = null;
   private busy = false;
@@ -106,21 +114,25 @@ export class MacSwapBackend implements UpdaterBackend {
     });
   }
 
-  on(event: "update-downloaded" | "error", listener: (arg: never) => void): this {
+  on(event: BackendEvent, listener: (arg: never) => void): this {
     this.listeners[event].push(listener);
     return this;
   }
 
-  private emit(event: "update-downloaded" | "error", arg: unknown): void {
+  private emit(event: BackendEvent, arg?: unknown): void {
     for (const l of this.listeners[event]) l(arg as never);
   }
 
   async checkForUpdates(): Promise<unknown> {
     if (this.busy || this.staged) return null;
     this.busy = true;
+    this.emit("checking-for-update");
     try {
       const found = await this.deps.check();
-      if (!found?.isUpdateAvailable) return found;
+      if (!found?.isUpdateAvailable) {
+        this.emit("update-not-available");
+        return found;
+      }
       const info = found.updateInfo;
       const zip = info.files.find((f) => f.url.endsWith(".zip") && (f.url.includes("arm64") === (process.arch === "arm64")));
       if (!zip) throw new Error(`no ${process.arch} .zip in the ${info.version} update`);
@@ -128,7 +140,10 @@ export class MacSwapBackend implements UpdaterBackend {
       const dir = this.deps.stagingDir;
       this.deps.resetDir(dir);
       const zipPath = `${dir}/${zip.url}`;
-      await this.deps.download(this.deps.fileUrl(info, zip.url), zipPath);
+      this.emit("update-available", { version: info.version });
+      await this.deps.download(this.deps.fileUrl(info, zip.url), zipPath, (transferred, total) =>
+        this.emit("download-progress", { transferred, total, percent: total > 0 ? (100 * transferred) / total : undefined }),
+      );
       const sum = await this.deps.sha512(zipPath);
       if (sum !== zip.sha512) throw new Error(`the ${info.version} download doesn't match its sha512`);
       const unpacked = `${dir}/unpacked`;
