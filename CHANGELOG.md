@@ -6,6 +6,16 @@ Maintainers: add a line under **Unreleased** as you go, then run `bun run releas
 
 ## [Unreleased]
 
+### ✨ New features
+
+- Added update progress: the sidebar shows the download with a progress bar, then a 10-second countdown with Later and Restart.
+- Added Check now and a live update status to Settings → Updates.
+
+### 🛠️ Improvements
+
+- CubiQ now restarts by itself to install a downloaded update once no agent is working; Later waits until you quit.
+- Update checks, downloads and errors are written to logs/update.log in CubiQ's data folder.
+
 ## [0.2.0] - 2026-12-02
 
 ### ✨ New features
