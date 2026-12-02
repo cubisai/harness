@@ -6,6 +6,8 @@ Maintainers: add a line under **Unreleased** as you go, then run `bun run releas
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
 ### ✨ New features
 
 - Added plugin bundles: one reviewed install can bring apps, skills, connectors, automations, slash commands, rules and app themes together, with every part shown before Install or Update.
