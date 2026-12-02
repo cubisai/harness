@@ -6,6 +6,8 @@ Maintainers: add a line under **Unreleased** as you go, then run `bun run releas
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-02
+
 ### ✨ New features
 
 - Added update progress: the sidebar shows the download with a progress bar, then a 10-second countdown with Later and Restart.
